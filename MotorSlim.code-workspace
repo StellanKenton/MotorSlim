@@ -1,0 +1,12 @@
+{
+    "folders": [
+        { "name": "App", "path": "App" },
+        { "name": "Boot", "path": "Boot" },
+        { "name": "Upper", "path": "Upper" },
+        { "name": "Rule", "path": "Rule" },
+        { "name": "Shared", "path": "Shared" }
+    ],
+    "settings": {
+        "git.openRepositoryInParentFolders": "always"
+    }
+}

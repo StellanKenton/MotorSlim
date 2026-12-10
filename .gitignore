@@ -1,0 +1,12 @@
+# Shared ignores; App/, Boot/ and Upper/ add their own .gitignore.
+build/
+__pycache__/
+*.pyc
+.cache/
+*.jlink
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+*.swp
+*~
