@@ -1,3 +1,83 @@
 # Upper
 
-待建。
+MotorSlim 的电脑上位机：经 J-Link RTT 实时画 MCU 上报的变量曲线，并提供 RTT 控制台（看日志、发 console 命令）。Python + PyQt6 + pyqtgraph，iOS 风格界面，支持浅色/深色切换和高分屏。帧格式见 [Shared/Docum/scope.md](../Shared/Docum/scope.md)，固件端见 [App/User/module/scope/scope.md](../App/User/module/scope/scope.md)。
+
+## 1. 安装和运行
+
+```bash
+cd Upper
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m msupper                          # 启动界面
+.venv/bin/python -m unittest discover -s tests -t .  # 单元测试
+```
+
+需要 SEGGER J-Link 软件（`libjlinkarm.so`，本机在 `/opt/SEGGER/JLink/`）。Windows 下装好 J-Link 软件包即可，`venv` 里的路径换成 `.venv\Scripts\python`。
+
+## 2. 使用
+
+| 步骤 | 操作 |
+|---|---|
+| 1 | 烧录带 scope 模块的 App 固件（`cmake --build --preset debug --target flash`） |
+| 2 | 连接卡片选 **J-Link**，地址填 J-Link 远程服务器（默认 `127.0.0.1:19020`；留空表示 USB 直连），芯片 `STM32G431CB` |
+| 3 | 点 **连接**，约 5 s 后状态变绿；`App/build/debug/app.elf` 存在时直接用其中的 `_SEGGER_RTT` 地址，否则自动搜索 |
+| 4 | 通道卡片里的开关控制曲线显示，右侧是最新值；顶部选时间窗（1 / 5 / 10 / 30 s） |
+| 5 | **暂停** 后曲线拿到整个缓存：拖动 / 拉伸曲线下方概览条里的选框，或在曲线上拖动、滚轮缩放，查看任意时段；实时状态下拖选框会自动暂停 |
+| 6 | **X 光标** / **Y 光标**（默认关闭）：两条竖线读出 X1、X2、Δt、1/Δt 和各可见通道在光标处的值（取最近的采样点）及差值；两条横线读出 Y1、Y2、ΔY。直接拖动光标线；实时时竖线跟随屏幕位置，暂停后固定在时刻上，换时间窗或拖概览条都不动 |
+| 7 | **● 录制** 把收到的数据流边收边写进文件，再点一次停止；断开连接时自动停止并保存 |
+| 8 | 控制台输入命令回车发送（`help`、`foc bench`、`foc scope off`…） |
+
+没有板子时选 **演示**：本地生成 1 kHz、6 通道的模拟数据，用来看界面。
+
+### 2.1 缓存、录制和回放
+
+| 功能 | 说明 |
+|---|---|
+| 缓存 | “记录”卡片里选 1 / 10 / 60 分钟，按固件上报的采样周期换算点数（每点 8 B 时间 + 每通道 4 B），总内存上限 512 MB，超过时自动缩短并提示；切换时保留最新的数据 |
+| 录制 | 文件默认存到 `~/MotorSlim/recordings/scope_YYYYMMDD_HHMMSS.msrec`，同名 `.log` 存控制台文本；时长只受磁盘限制（100 Hz × 4 通道约 2.6 KB/s、1 小时约 9 MB；1 kHz × 6 通道约 34 KB/s） |
+| 回放 | 断开状态下点 **打开录制…**，整个文件读进内存，曲线处于暂停状态，用概览条浏览；再点 **连接** 回到实时 |
+| 导出 CSV | 导出当前缓存（回放时是整个文件），列为 `time_s` 和各通道 |
+
+`.msrec` 文件格式：`b"MSREC1\n"` + `uint32` 小端头长度 + UTF-8 JSON 头（软件版本、开始时间、链路、通道名、采样周期）+ 链路收到的原始字节流（帧格式同 [scope.md](../Shared/Docum/scope.md)，开头补一帧 META）。在自己的脚本里读取：
+
+```python
+from msupper.recording import read_recording
+
+rec = read_recording("scope_20261211_180131.msrec")
+rec.names, rec.period_s, rec.duration_s, rec.dropped
+t, da = rec.t, rec.values[rec.names.index("da")]   # numpy 数组，丢帧处时间轴留空档
+```
+
+窗口大小、主题、链路、地址、缓存时长、录制目录、隐藏的通道保存在 Qt 设置里（Linux 为 `~/.config/MotorSlim/Upper.conf`）。
+
+## 3. 目录
+
+| 路径 | 内容 |
+|---|---|
+| `msupper/__main__.py` | 入口：高分屏缩放策略、Fusion 样式、字体 |
+| `msupper/protocol.py` | 帧编码 / 增量解析、CRC-16/CCITT-FALSE（与固件 `scope.c` 对应） |
+| `msupper/store.py` | 线程安全环形缓冲（容量按时长和内存上限换算）、`seq` 丢帧和 MCU 复位检测、概览包络 |
+| `msupper/recording.py` | 录制文件写入（`Recorder`）和读取（`read_recording`、回放用的 `read_into`） |
+| `msupper/transport.py` | 链路：`RttTransport`（pylink，RTT 上行 1 = scope，上行 0 = 日志，下行 0 = console）、`DemoTransport` |
+| `msupper/session.py` | 后台线程：轮询链路（5 ms）、解析、写入缓冲和录制文件，日志经 Qt 信号送到界面 |
+| `msupper/theme.py` | iOS 系统色（浅色 / 深色）、样式表、字体 |
+| `msupper/widgets.py` | QPainter 自绘控件：开关、分段控件、卡片、状态点、通道行 |
+| `msupper/mainwindow.py` | 主窗口：连接 / 通道 / 记录 / 统计侧栏，曲线和概览条，控制台 |
+| `tests/test_protocol.py` | 协议和缓冲的单元测试 |
+| `tests/test_recording.py` | 缓存容量、概览包络、录制读写的单元测试 |
+
+## 4. 链路规则
+
+| 规则 | 说明 |
+|---|---|
+| 一个 J-Link 同时只给一个工具 | 用上位机时关掉 Ozone 和 `rtt` 目标，否则 RTT 数据会被别的工具读走 |
+| 连接时丢弃旧数据 | RTT 缓冲里积压的是没人读时留下的旧帧，连接后先清空，统计从 0 开始 |
+| 丢帧 | `seq` 跳变累计；固件侧也有计数（`foc scope` 打印 `host frames dropped`） |
+| MCU 复位 | `seq` 变小时清空曲线，统计里记一次“复位” |
+
+## 5. 待办
+
+| 项目 | 说明 |
+|---|---|
+| 串口链路 | 固件 USART3 写好后，加一个 `SerialTransport`（pyserial），协议不变 |
+| 打包 | 需要给别人用时用 PyInstaller 打成单文件 |
