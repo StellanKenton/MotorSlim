@@ -1,7 +1,7 @@
 /************************************************************************************
 * @file     : main.h
 * @brief    : App entry point.
-* @details  : Boot sequence settings and the period of the main-loop tasks.
+* @details  : Types of the boot-time task table in main.c.
 * @author   : Stellan
 * @date     : 2026-12-10
 * @version  :
@@ -10,11 +10,25 @@
 #ifndef MAIN_H
 #define MAIN_H
 
+#include <stdint.h>
+
+#include "taskmanager.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define MAIN_HEARTBEAT_PERIOD_MS        1000U
+/* Every task init returns this on success (the shared int8_t convention); negative = not started */
+#define MAIN_TASK_INIT_OK               1
+
+typedef int8_t (*pfMainTaskInit)(void);
+
+typedef struct {
+    const char *name;
+    pfMainTaskInit init;
+    pfTaskManagerEntry entry;
+    uint32_t periodMs;
+} stMainTask;
 
 #ifdef __cplusplus
 }

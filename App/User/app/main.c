@@ -2,7 +2,8 @@
 * @file     : main.c
 * @brief    : App entry point.
 * @details  : Boot order: SysTick on HSI -> log (RTT) -> 170 MHz clock -> SysTick
-*             re-armed -> main loop. The main loop is the only infinite loop.
+*             re-armed -> task init and registration -> main loop. The main loop is
+*             the only infinite loop. Tasks run in table order within one pass.
 * @author   : Stellan
 * @date     : 2026-12-10
 * @version  :
@@ -14,20 +15,52 @@
 
 #include "stm32g4xx.h"
 
+#include "alarmtask.h"
+#include "backgroundtask.h"
 #include "bspclock.h"
 #include "bsptick.h"
+#include "commtask.h"
 #include "log.h"
+#include "safetytask.h"
+#include "sensortask.h"
+#include "systemtask.h"
 #include "taskmanager.h"
 
 static const char *const gMainTag = "main";
 
+/* Order = run order when several tasks are due in the same pass: time-critical first */
+static const stMainTask gMainTasks[] = {
+    {"sensor", sensorTaskInit, sensorTaskRun, SENSORTASK_PERIOD_MS},
+    {"safety", safetyTaskInit, safetyTaskRun, SAFETYTASK_PERIOD_MS},
+    {"comm", commTaskInit, commTaskRun, COMMTASK_PERIOD_MS},
+    {"alarm", alarmTaskInit, alarmTaskRun, ALARMTASK_PERIOD_MS},
+    {"system", systemTaskInit, systemTaskRun, SYSTEMTASK_PERIOD_MS},
+    {"background", backgroundTaskInit, backgroundTaskRun, BACKGROUNDTASK_PERIOD_MS},
+};
+
 /**
-* @brief  : Periodic proof of life on the log channel.
+* @brief  : Initialize every task in gMainTasks and register the ones that succeed.
 * @param  : None
 * @return : None
+* @note   : Main-loop context, once at boot. Failures are logged, not fatal.
 **/
-static void mainHeartbeatTask(void) {
-    LOG_I(gMainTag, "alive, uptime %lu ms", bspTickGetMs());
+static void mainStartTasks(void) {
+    uint32_t lIndex;
+    int8_t lRet;
+
+    for (lIndex = 0U; lIndex < (uint32_t)(sizeof(gMainTasks) / sizeof(gMainTasks[0])); lIndex++) {
+        const stMainTask *lTask = &gMainTasks[lIndex];
+
+        lRet = lTask->init();
+        if (lRet != MAIN_TASK_INIT_OK) {
+            LOG_E(gMainTag, "%s init failed (%d), task not started", lTask->name, lRet);
+            continue;
+        }
+        lRet = taskManagerRegister(lTask->name, lTask->entry, lTask->periodMs);
+        if (lRet != TASKMANAGER_OK) {
+            LOG_E(gMainTag, "%s register failed (%d)", lTask->name, lRet);
+        }
+    }
 }
 
 /**
@@ -59,10 +92,7 @@ int main(void) {
         LOG_E(gMainTag, "tick init failed (%d)", lTickRet);
     }
 
-    lRet = taskManagerRegister(mainHeartbeatTask, MAIN_HEARTBEAT_PERIOD_MS);
-    if (lRet != TASKMANAGER_OK) {
-        LOG_E(gMainTag, "heartbeat register failed (%d)", lRet);
-    }
+    mainStartTasks();
 
     while (1) {
         taskManagerRun();

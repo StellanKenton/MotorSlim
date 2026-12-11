@@ -19,6 +19,9 @@ set(APP_DEFINES
     STM32G431xx
     USE_FULL_LL_DRIVER
     HSE_VALUE=24000000U
+    # RTT down-buffer 0 carries console input; the SEGGER default of 16 byte is
+    # shorter than one command line. Set here because Firmware/ stays unmodified.
+    BUFFER_SIZE_DOWN=128
 )
 
 # ---------------------------------------------------------------------------
@@ -48,15 +51,31 @@ set(USER_DIR ${CMAKE_SOURCE_DIR}/User)
 
 set(USER_INCLUDES
     ${USER_DIR}/app
+    ${USER_DIR}/app/alarm
+    ${USER_DIR}/app/background
+    ${USER_DIR}/app/comm
+    ${USER_DIR}/app/safety
+    ${USER_DIR}/app/sensor
+    ${USER_DIR}/app/system
     ${USER_DIR}/bsp
+    ${USER_DIR}/module/console
     ${USER_DIR}/module/log
 )
 
 set(USER_SOURCES
     ${USER_DIR}/app/main.c
     ${USER_DIR}/app/taskmanager.c
+    ${USER_DIR}/app/alarm/alarmtask.c
+    ${USER_DIR}/app/background/backgroundtask.c
+    ${USER_DIR}/app/comm/commtask.c
+    ${USER_DIR}/app/safety/safetytask.c
+    ${USER_DIR}/app/sensor/sensortask.c
+    ${USER_DIR}/app/system/systemtask.c
+    ${USER_DIR}/app/system/sysdebug.c
     ${USER_DIR}/bsp/bspclock.c
     ${USER_DIR}/bsp/bsptick.c
+    ${USER_DIR}/module/console/console.c
+    ${USER_DIR}/module/console/portconsole.c
     ${USER_DIR}/module/log/log.c
     ${USER_DIR}/module/log/logfmt.c
     ${USER_DIR}/module/log/portlog.c
