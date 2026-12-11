@@ -1,0 +1,39 @@
+/*********************************************************************
+*
+*       MotorSlim App debug project for SEGGER Ozone
+*
+*   Program : ../App/build/debug/app.elf (cmake --build --preset debug in App/)
+*   Probe   : J-Link reached over IP at 127.0.0.1 (default port 19020)
+*   Target  : STM32G431CB over SWD, core and STM32G431 peripheral registers
+*   Extras  : RTT terminal (console input on down channel 0) and the
+*             focdebug scope saddle wave in the Timeline data pane
+*
+**********************************************************************
+*/
+
+/*********************************************************************
+*
+*       OnProjectLoad
+*
+*   Project load routine. Required.
+*/
+void OnProjectLoad(void) {
+    Project.SetDevice("STM32G431CB");
+    Project.SetHostIF("IP", "127.0.0.1");
+    Project.SetTargetIF("SWD");
+    Project.SetTIFSpeed("4 MHz");
+    Project.AddSvdFile("$(InstallDir)/Config/CPU/Cortex-M4F.svd");
+    Project.AddSvdFile("$(ProjectDir)/stm32g431.svd");
+    Project.SetRTT(1);
+    // Data Sampling request rate in Hz (about 480 Hz arrive over the IP J-Link);
+    // the scope variable changes every 10 ms
+    Edit.SysVar(VAR_HSS_SPEED, 1000);
+    File.Open("$(ProjectDir)/../App/build/debug/app.elf");
+    // focdebug scope: 1 Hz SVPWM saddle wave, uq = 6 V, Vdc = 12 V
+    Window.Add("Data Sampling", "gFocDebugScope.da");
+    Window.Add("Data Sampling", "gFocDebugScope.db");
+    Window.Add("Data Sampling", "gFocDebugScope.dc");
+    Window.Show("Data Sampling");
+    // Sampled curves are drawn in the Timeline data pane
+    Window.Show("Timeline");
+}
