@@ -2,8 +2,9 @@
 * @file     : main.c
 * @brief    : App entry point.
 * @details  : Boot order: SysTick on HSI -> log (RTT) -> 170 MHz clock -> SysTick
-*             re-armed -> task init and registration -> main loop. The main loop is
-*             the only infinite loop. Tasks run in table order within one pass.
+*             re-armed -> scope (RTT channel 1) -> task init and registration ->
+*             main loop. The main loop is the only infinite loop. Tasks run in
+*             table order within one pass.
 * @author   : Stellan
 * @date     : 2026-12-10
 * @version  :
@@ -22,6 +23,7 @@
 #include "commtask.h"
 #include "log.h"
 #include "safetytask.h"
+#include "scope.h"
 #include "sensortask.h"
 #include "systemtask.h"
 #include "taskmanager.h"
@@ -90,6 +92,10 @@ int main(void) {
     }
     if (lTickRet != BSPTICK_OK) {
         LOG_E(gMainTag, "tick init failed (%d)", lTickRet);
+    }
+    lRet = scopeInit();
+    if (lRet != SCOPE_OK) {
+        LOG_E(gMainTag, "scope init failed (%d), no host scope data", lRet);
     }
 
     mainStartTasks();

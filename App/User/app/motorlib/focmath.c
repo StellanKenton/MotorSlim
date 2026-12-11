@@ -1,0 +1,167 @@
+/************************************************************************************
+* @file     : focmath.c
+* @brief    : FOC coordinate transforms and SVPWM.
+* @details  : See focmath.h. Single precision only; sinf / cosf come from libm.
+* @author   : Stellan
+* @date     : 2026-12-11
+* @version  :
+* @copyright: Copyright (c) 2026 ResMed. All rights reserved.
+***********************************************************************************/
+#include "focmath.h"
+
+#include <math.h>
+#include <stddef.h>
+
+/**
+* @brief  : Amplitude-invariant inverse Clarke, no argument check.
+* @param  : alpha Alpha component.
+* @param  : beta  Beta component.
+* @param  : out   Three-phase result, not NULL.
+* @return : None
+* @note   : Shared by focMathInvClarke() and focMathSvpwm().
+**/
+static void focMathInvClarkeCalc(float alpha, float beta, stFocMathAbc *out) {
+    out->a = alpha;
+    out->b = -0.5f * alpha + FOCMATH_SQRT3_OVER_2 * beta;
+    out->c = -0.5f * alpha - FOCMATH_SQRT3_OVER_2 * beta;
+}
+
+/**
+* @brief  : Limit a duty to [0, 1].
+* @param  : duty Unlimited duty.
+* @return : Limited duty.
+* @note   : None
+**/
+static float focMathClampDuty(float duty) {
+    if (duty < 0.0f) {
+        return 0.0f;
+    }
+    if (duty > 1.0f) {
+        return 1.0f;
+    }
+    return duty;
+}
+
+/**
+* @brief  : Amplitude-invariant Clarke transform, two-phase form.
+* @param  : ia  Phase A current (A).
+* @param  : ib  Phase B current (A).
+* @param  : out alpha = ia, beta = (ia + 2 * ib) / sqrt(3).
+* @return : FOCMATH_OK on success, FOCMATH_ERR_NULL on failure.
+* @note   : Assumes balanced phases, ia + ib + ic = 0. Task or ISR context.
+**/
+int8_t focMathClarke(float ia, float ib, stFocMathAlphaBeta *out) {
+    if (out == NULL) {
+        return FOCMATH_ERR_NULL;
+    }
+
+    out->alpha = ia;
+    out->beta = (ia + 2.0f * ib) * FOCMATH_INV_SQRT3;
+    return FOCMATH_OK;
+}
+
+/**
+* @brief  : Amplitude-invariant inverse Clarke transform.
+* @param  : alpha Alpha component.
+* @param  : beta  Beta component.
+* @param  : out   a = alpha, b / c = -alpha / 2 +/- sqrt(3) / 2 * beta.
+* @return : FOCMATH_OK on success, FOCMATH_ERR_NULL on failure.
+* @note   : Task or ISR context.
+**/
+int8_t focMathInvClarke(float alpha, float beta, stFocMathAbc *out) {
+    if (out == NULL) {
+        return FOCMATH_ERR_NULL;
+    }
+
+    focMathInvClarkeCalc(alpha, beta, out);
+    return FOCMATH_OK;
+}
+
+/**
+* @brief  : Park transform.
+* @param  : alpha Alpha component.
+* @param  : beta  Beta component.
+* @param  : theta Electrical angle (rad).
+* @param  : out   d = alpha * cos + beta * sin, q = -alpha * sin + beta * cos.
+* @return : FOCMATH_OK on success, FOCMATH_ERR_NULL on failure.
+* @note   : Task or ISR context.
+**/
+int8_t focMathPark(float alpha, float beta, float theta, stFocMathDq *out) {
+    float lCos;
+    float lSin;
+
+    if (out == NULL) {
+        return FOCMATH_ERR_NULL;
+    }
+
+    lCos = cosf(theta);
+    lSin = sinf(theta);
+    out->d = alpha * lCos + beta * lSin;
+    out->q = -alpha * lSin + beta * lCos;
+    return FOCMATH_OK;
+}
+
+/**
+* @brief  : Inverse Park transform.
+* @param  : d     d-axis component.
+* @param  : q     q-axis component.
+* @param  : theta Electrical angle (rad).
+* @param  : out   alpha = d * cos - q * sin, beta = d * sin + q * cos.
+* @return : FOCMATH_OK on success, FOCMATH_ERR_NULL on failure.
+* @note   : Task or ISR context.
+**/
+int8_t focMathInvPark(float d, float q, float theta, stFocMathAlphaBeta *out) {
+    float lCos;
+    float lSin;
+
+    if (out == NULL) {
+        return FOCMATH_ERR_NULL;
+    }
+
+    lCos = cosf(theta);
+    lSin = sinf(theta);
+    out->alpha = d * lCos - q * lSin;
+    out->beta = d * lSin + q * lCos;
+    return FOCMATH_OK;
+}
+
+/**
+* @brief  : SVPWM by min-max zero-sequence injection.
+* @param  : alpha Alpha voltage (V).
+* @param  : beta  Beta voltage (V).
+* @param  : vdc   DC bus voltage (V), > 0.
+* @param  : duty  Phase duties, each limited to [0, 1].
+* @return : FOCMATH_OK on success, FOCMATH_ERR_NULL or FOCMATH_ERR_PARAM on failure.
+* @note   : u0 = -(max + min) / 2 of the phase voltages. Inside the linear range
+*             |u| <= vdc / sqrt(3) this equals seven-segment SVPWM. Task or ISR context.
+**/
+int8_t focMathSvpwm(float alpha, float beta, float vdc, stFocMathAbc *duty) {
+    stFocMathAbc lU;
+    float lMax;
+    float lMin;
+    float lU0;
+    float lInvVdc;
+
+    if (duty == NULL) {
+        return FOCMATH_ERR_NULL;
+    }
+    /* Written as !(vdc > 0) so that NaN is rejected as well */
+    if (!(vdc > 0.0f)) {
+        return FOCMATH_ERR_PARAM;
+    }
+
+    focMathInvClarkeCalc(alpha, beta, &lU);
+
+    lMax = (lU.a > lU.b) ? lU.a : lU.b;
+    lMax = (lU.c > lMax) ? lU.c : lMax;
+    lMin = (lU.a < lU.b) ? lU.a : lU.b;
+    lMin = (lU.c < lMin) ? lU.c : lMin;
+    lU0 = -0.5f * (lMax + lMin);
+
+    lInvVdc = 1.0f / vdc;
+    duty->a = focMathClampDuty((lU.a + lU0) * lInvVdc + 0.5f);
+    duty->b = focMathClampDuty((lU.b + lU0) * lInvVdc + 0.5f);
+    duty->c = focMathClampDuty((lU.c + lU0) * lInvVdc + 0.5f);
+    return FOCMATH_OK;
+}
+/**************************End of file********************************/

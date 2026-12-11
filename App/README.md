@@ -13,6 +13,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | 位置传感器 | AS5600（I2C1，待实现） |
 | 日志 | `LOG_*` → SEGGER RTT 通道 0 |
 | 调试命令行 | console，RTT 下行通道 0 输入，回复走 `LOG_*`，见 [console.md](User/module/console/console.md) |
+| 实时曲线 | scope，二进制帧走 RTT 上行通道 1，电脑端用 [Upper](../Upper/README.md) 画图，见 [scope.md](User/module/scope/scope.md) |
 | 上位机通信 | USART3（待实现） |
 | 升级 | 暂不做，App 占满 flash，从 0x08000000 运行 |
 
@@ -32,9 +33,11 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | `User/app/alarm/` | `alarmtask.*` 故障收集、消抖、锁存、处理动作 |
 | `User/app/system/` | `systemtask.*` 系统状态与心跳；`sysdebug.*` 系统 console 命令 |
 | `User/app/background/` | `backgroundtask.*` 最低优先级杂务：轮询 console |
+| `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比）和观察变量 `gFocDebugScope`（同时经 scope 发给上位机） |
 | `User/bsp/` | 板级：`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数 |
 | `User/module/log/` | 日志 core + RTT port，见 [log.md](User/module/log/log.md) |
 | `User/module/console/` | 调试命令行 core + RTT port，见 [console.md](User/module/console/console.md) |
+| `User/module/scope/` | 上位机实时曲线 core + RTT 通道 1 port，见 [scope.md](User/module/scope/scope.md) |
 
 `User/` 分层：`app`（应用和调度）→ `module`（与芯片无关的功能模块，含 port）→ `bsp`（直接操作 LL 的板级代码）。上层可以调用下层，下层不调用上层。后续外设驱动（TIM1、ADC、OPAMP、I2C、USART）放在 `User/bsp/`。
 
@@ -48,7 +51,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | 2 | safety | 5 ms | 慢速保护量检查，故障报给 alarm | 空壳 |
 | 3 | comm | 2 ms | USART3 收发、协议、遥测 | 空壳 |
 | 4 | alarm | 10 ms | 故障收集、消抖、锁存、处理动作 | 空壳 |
-| 5 | system | 10 ms | 系统状态；每 1 s 打一行心跳；注册系统命令 | 只有心跳和命令 |
+| 5 | system | 10 ms | 系统状态；每 1 s 打一行心跳；注册系统命令和 `foc` 命令；更新 `gFocDebugScope` | 只有心跳、命令和 scope |
 | 6 | background | 10 ms | 轮询 console，执行命令 | 已实现 |
 
 不放进任务的部分：
@@ -83,6 +86,7 @@ cmake --build --preset debug --target rtt     # JLinkRTTLogger 把 RTT 通道 0 
 
 - `JLinkRTTViewerExe`：在底部输入框输入命令，回车发送（Input → Sending 选 "Send on Enter"）。
 - 一个终端运行 `JLinkExe -device STM32G431CB -if SWD -speed 4000 -autoconnect 1` 保持连接，另一个终端运行 `JLinkRTTClient`（或 `telnet localhost 19021`），输入命令后回车。
+- 上位机 [Upper](../Upper/README.md) 的控制台：日志和命令都在同一个窗口里。
 
 输入 `help` 列出全部命令。`task` 的输出格式（数字仅示意）：
 
@@ -91,6 +95,20 @@ cmake --build --preset debug --target rtt     # JLinkRTTLogger 把 RTT 通道 0 
 [   12.345] I/task: sensor        1ms      12340      0us
 ...
 ```
+
+`foc` 命令：
+
+| 命令 | 作用 |
+|---|---|
+| `foc bench` | DWT 测 `sinf + cosf`、`focMathInvPark + focMathSvpwm` 的耗时，各跑 100 次（θ 扫一圈），打印最小值和平均值 |
+| `foc vec` | 9 组固定 (θ, ud, uq, Vdc) 经 `invPark + svpwm`，输入和占空比按 float 原始位（hex）打印；foclearn 的 `sim/check_board.py` 用它和 Python 版对比 |
+| `foc scope [on\|off]` | 开关 `gFocDebugScope` 发生器（默认开）：uq = 6 V、Vdc = 12 V 的电压矢量以 1 Hz 电频率旋转，每 10 ms 更新 θ 和三相占空比，并作为 scope 通道 `theta,da,db,dc` 发给上位机；打印上位机方向的丢帧数 |
+
+### 看实时曲线
+
+推荐用上位机：`cd Upper && .venv/bin/python -m msupper`，选 J-Link 连接即可看到 `theta`、`da`、`db`、`dc` 四条曲线，控制台也能直接发命令，见 [Upper/README.md](../Upper/README.md)。
+
+也可以用 Ozone（基于内存采样，经 IP J-Link 约 480 Hz）：调试工程在仓库根目录的 [Ozone/](../Ozone/README.md)，打开 `Ozone/motorslim.jdebug`，开始调试会话后，Timeline 的 Data 面板显示 `gFocDebugScope.da` / `.db` / `.dc` 三条 1 Hz 马鞍波（`gFocDebugScope.count` 每 10 ms 加 1）。
 
 ## 5. 厂商代码版本
 

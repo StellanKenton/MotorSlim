@@ -54,12 +54,14 @@ set(USER_INCLUDES
     ${USER_DIR}/app/alarm
     ${USER_DIR}/app/background
     ${USER_DIR}/app/comm
+    ${USER_DIR}/app/motorlib
     ${USER_DIR}/app/safety
     ${USER_DIR}/app/sensor
     ${USER_DIR}/app/system
     ${USER_DIR}/bsp
     ${USER_DIR}/module/console
     ${USER_DIR}/module/log
+    ${USER_DIR}/module/scope
 )
 
 set(USER_SOURCES
@@ -68,6 +70,8 @@ set(USER_SOURCES
     ${USER_DIR}/app/alarm/alarmtask.c
     ${USER_DIR}/app/background/backgroundtask.c
     ${USER_DIR}/app/comm/commtask.c
+    ${USER_DIR}/app/motorlib/focdebug.c
+    ${USER_DIR}/app/motorlib/focmath.c
     ${USER_DIR}/app/safety/safetytask.c
     ${USER_DIR}/app/sensor/sensortask.c
     ${USER_DIR}/app/system/systemtask.c
@@ -79,6 +83,8 @@ set(USER_SOURCES
     ${USER_DIR}/module/log/log.c
     ${USER_DIR}/module/log/logfmt.c
     ${USER_DIR}/module/log/portlog.c
+    ${USER_DIR}/module/scope/portscope.c
+    ${USER_DIR}/module/scope/scope.c
 )
 
 # ---------------------------------------------------------------------------
@@ -88,6 +94,8 @@ add_executable(${PROJECT_NAME} ${FW_SOURCES} ${USER_SOURCES})
 
 target_include_directories(${PROJECT_NAME} PRIVATE ${USER_INCLUDES} ${FW_INCLUDES})
 target_compile_definitions(${PROJECT_NAME} PRIVATE ${APP_DEFINES})
+# libm for sinf / cosf (motorlib/focmath.c)
+target_link_libraries(${PROJECT_NAME} PRIVATE m)
 
 target_compile_options(${PROJECT_NAME} PRIVATE
     ${APP_MCU_FLAGS}

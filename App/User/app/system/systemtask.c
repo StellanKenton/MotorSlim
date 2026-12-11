@@ -1,7 +1,8 @@
 /************************************************************************************
 * @file     : systemtask.c
 * @brief    : System supervision.
-* @details  : Logs a heartbeat every SYSTEMTASK_HEARTBEAT_PERIOD_MS. System state
+* @details  : Logs a heartbeat every SYSTEMTASK_HEARTBEAT_PERIOD_MS and drives the
+*             focdebug scope variable. System state
 *             (init / idle / run / fault), watchdog and the BOOT0 option-byte check
 *             are not implemented yet.
 * @author   : Stellan
@@ -13,6 +14,7 @@
 
 #include "bsptick.h"
 #include "console.h"
+#include "focdebug.h"
 #include "log.h"
 #include "sysdebug.h"
 
@@ -20,18 +22,27 @@ static const char *const gSystemTaskTag = "system";
 static uint32_t gSystemTaskLastBeatMs = 0U;
 
 /**
-* @brief  : Register the system console commands and start the heartbeat timer.
+* @brief  : Register the system and foc console commands and start the heartbeat timer.
 * @param  : None
-* @return : SYSTEMTASK_OK on success, the console status on failure.
-* @note   : Main-loop context, once at boot.
+* @return : SYSTEMTASK_OK on success, the system console status on failure.
+* @note   : Main-loop context, once at boot. A foc debug failure is logged and
+*             does not stop the system task.
 **/
 int8_t systemTaskInit(void) {
+    int8_t lRet;
+
     gSystemTaskLastBeatMs = bspTickGetMs();
 #if CONSOLE_ENABLE
-    return sysdebugConsoleRegister();
-#else
-    return SYSTEMTASK_OK;
+    lRet = sysdebugConsoleRegister();
+    if (lRet != CONSOLE_STATUS_OK) {
+        return lRet;
+    }
 #endif
+    lRet = focDebugInit(SYSTEMTASK_PERIOD_MS);
+    if (lRet != FOCDEBUG_OK) {
+        LOG_E(gSystemTaskTag, "foc debug init failed (%d)", lRet);
+    }
+    return SYSTEMTASK_OK;
 }
 
 /**
@@ -42,6 +53,8 @@ int8_t systemTaskInit(void) {
 **/
 void systemTaskRun(void) {
     uint32_t lNow = bspTickGetMs();
+
+    focDebugScopeRun(SYSTEMTASK_PERIOD_MS);
 
     if ((uint32_t)(lNow - gSystemTaskLastBeatMs) >= SYSTEMTASK_HEARTBEAT_PERIOD_MS) {
         gSystemTaskLastBeatMs = lNow;
