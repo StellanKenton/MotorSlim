@@ -129,6 +129,7 @@ def run_stream(link: Link, args: argparse.Namespace) -> None:
     start = time.monotonic()
     link.pump(args.seconds)
     elapsed = time.monotonic() - start
+    frames, drops, total, crc = link.frames, link.drops, link.bytes, link.crc_errors
     link.command("foc scope")
     link.pump(REPLY_S)
 
@@ -137,11 +138,11 @@ def run_stream(link: Link, args: argparse.Namespace) -> None:
     print("\n== 1 kHz 连续流 ==")
     if meta is not None:
         print(f"通道 {','.join(meta.names)}，周期 {meta.period_us} us")
-    print(f"时长 {elapsed:.1f} s，帧 {link.frames}，平均 {link.frames / elapsed:.1f} 帧/s，"
-          f"{link.bytes / elapsed / KB:.1f} KB/s")
+    print(f"时长 {elapsed:.1f} s，帧 {frames}，平均 {frames / elapsed:.1f} 帧/s，"
+          f"{total / elapsed / KB:.1f} KB/s")
     if seconds:
         print(f"每秒帧数 最少 {min(seconds)} 最多 {max(seconds)}")
-    print(f"丢帧 {link.drops}，校验错误 {link.crc_errors}")
+    print(f"丢帧 {drops}，校验错误 {crc}")
 
 
 def run_flood(link: Link, args: argparse.Namespace) -> None:
@@ -151,12 +152,13 @@ def run_flood(link: Link, args: argparse.Namespace) -> None:
     start = time.monotonic()
     link.pump(args.seconds)
     elapsed = time.monotonic() - start
+    # Counted before "flood off": the stream then restarts into a full buffer and drops a few
+    frames, drops, total, crc = link.frames, link.drops, link.bytes, link.crc_errors
     link.command("foc flood off")
     link.pump(REPLY_S)
     print(f"\n== 链路压满（主机轮询 {args.poll_ms:g} ms）==")
-    print(f"时长 {elapsed:.1f} s，收到 {link.bytes / KB:.0f} KB，"
-          f"吞吐 {link.bytes / elapsed / KB:.1f} KB/s，帧 {link.frames}")
-    print(f"丢帧 {link.drops}（压满时固件只在有空间时写，应为 0），校验错误 {link.crc_errors}")
+    print(f"时长 {elapsed:.1f} s，收到 {total / KB:.0f} KB，吞吐 {total / elapsed / KB:.1f} KB/s，帧 {frames}")
+    print(f"丢帧 {drops}（压满时固件只在有空间时写，应为 0），校验错误 {crc}")
 
 
 def check_capture(cap: Capture) -> dict:
@@ -215,6 +217,7 @@ def save_capture(cap: Capture, out: Path) -> None:
     for name, color in (("da", "#FF9500"), ("db", "#34C759"), ("dc", "#AF52DE")):
         p2.plot(t_ms, cap.channel(name), pen=pg.mkPen(color, width=1.5))
     p2.setLabel("bottom", "t", units="ms")
+    win.show()      # lay the plots out before exporting
     app.processEvents()
     pg.exporters.ImageExporter(win.scene()).export(str(stem.with_suffix(".png")))
     print(f"已保存 {stem.with_suffix('.csv')} 和 .png")
