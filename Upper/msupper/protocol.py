@@ -14,6 +14,8 @@ SYNC0 = 0xA5
 SYNC1 = 0x5A
 TYPE_DATA = 0x01
 TYPE_META = 0x02
+TYPE_CAP_META = 0x03
+TYPE_CAP_DATA = 0x04
 HEADER_BYTES = 4
 CRC_BYTES = 2
 PAYLOAD_MAX = 250
@@ -22,6 +24,10 @@ VALUE_BYTES = 4
 META_FIXED_BYTES = 5
 MAX_CHANNELS = 8
 SEQ_MODULO = 1 << 32
+CAP_META_FIXED_BYTES = 11   # id 2, period_us 4, samples 2, trigger 2, count 1
+CAP_DATA_FIXED_BYTES = 4    # id 2, first sample 2
+CAP_VALUE_BYTES = 2         # int16
+CAP_SCALE_BYTES = 4         # float32 per channel
 
 
 def _make_crc_table() -> List[int]:
@@ -66,6 +72,20 @@ def encode_meta(period_us: int, names: Sequence[str]) -> bytes:
     return _frame(TYPE_META, struct.pack("<IB", period_us, len(names)) + text)
 
 
+def encode_cap_meta(cap_id: int, period_us: int, samples: int, trigger: int,
+                    scales: Sequence[float], names: Sequence[str]) -> bytes:
+    if not 1 <= len(names) <= MAX_CHANNELS or len(scales) != len(names):
+        raise ValueError("1..8 channels with one scale each")
+    head = struct.pack("<HIHHB", cap_id, period_us, samples, trigger, len(names))
+    return _frame(TYPE_CAP_META, head + struct.pack(f"<{len(scales)}f", *scales)
+                  + ",".join(names).encode("ascii"))
+
+
+def encode_cap_data(cap_id: int, first: int, raw: Sequence[int]) -> bytes:
+    """raw: int16 values, sample by sample (all channels of sample 0, then sample 1...)."""
+    return _frame(TYPE_CAP_DATA, struct.pack("<HH", cap_id, first) + struct.pack(f"<{len(raw)}h", *raw))
+
+
 @dataclass(frozen=True)
 class DataFrame:
     seq: int
@@ -78,7 +98,24 @@ class MetaFrame:
     names: Tuple[str, ...]
 
 
-Frame = Union[DataFrame, MetaFrame]
+@dataclass(frozen=True)
+class CaptureMetaFrame:
+    cap_id: int
+    period_us: int
+    samples: int            # per channel
+    trigger: int            # index of the first sample at or after the trigger
+    scales: Tuple[float, ...]
+    names: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CaptureDataFrame:
+    cap_id: int
+    first: int              # index of the first sample in this frame
+    raw: bytes              # int16 little-endian, sample by sample
+
+
+Frame = Union[DataFrame, MetaFrame, CaptureMetaFrame, CaptureDataFrame]
 
 
 @dataclass
@@ -154,5 +191,26 @@ class FrameParser:
                 self.stats.bad_frames += 1
                 return None
             return MetaFrame(period_us, names)
+        if frame_type == TYPE_CAP_META:
+            if len(payload) < CAP_META_FIXED_BYTES:
+                self.stats.bad_frames += 1
+                return None
+            cap_id, period_us, samples, trigger, count = struct.unpack_from("<HIHHB", payload)
+            names_at = CAP_META_FIXED_BYTES + count * CAP_SCALE_BYTES
+            if not 1 <= count <= MAX_CHANNELS or len(payload) <= names_at:
+                self.stats.bad_frames += 1
+                return None
+            scales = struct.unpack_from(f"<{count}f", payload, CAP_META_FIXED_BYTES)
+            names = tuple(payload[names_at:].decode("ascii", "replace").split(","))
+            if len(names) != count or period_us == 0 or samples == 0 or trigger >= samples:
+                self.stats.bad_frames += 1
+                return None
+            return CaptureMetaFrame(cap_id, period_us, samples, trigger, scales, names)
+        if frame_type == TYPE_CAP_DATA:
+            if len(payload) < CAP_DATA_FIXED_BYTES + CAP_VALUE_BYTES or len(payload) % CAP_VALUE_BYTES:
+                self.stats.bad_frames += 1
+                return None
+            cap_id, first = struct.unpack_from("<HH", payload)
+            return CaptureDataFrame(cap_id, first, bytes(payload[CAP_DATA_FIXED_BYTES:]))
         # Unknown type with a valid CRC: skip the whole frame
         return None

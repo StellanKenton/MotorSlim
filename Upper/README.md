@@ -27,6 +27,8 @@ python3 -m venv .venv
 | 7 | **● 录制** 把收到的数据流边收边写进文件，再点一次停止；断开连接时自动停止并保存 |
 | 8 | 控制台输入命令回车发送（`help`、`foc bench`、`foc scope off`…） |
 
+界面现在只画连续流；20 kHz 触发抓取（`foc step`）用第 2.2 节的命令行工具接收。
+
 没有板子时选 **演示**：本地生成 1 kHz、6 通道的模拟数据，用来看界面。
 
 ### 2.1 缓存、录制和回放
@@ -50,12 +52,26 @@ t, da = rec.t, rec.values[rec.names.index("da")]   # numpy 数组，丢帧处时
 
 窗口大小、主题、链路、地址、缓存时长、录制目录、隐藏的通道保存在 Qt 设置里（Linux 为 `~/.config/MotorSlim/Upper.conf`）。
 
+### 2.2 链路测试（命令行）
+
+`msupper.bench` 不开界面，直接连 J-Link，对 App 的 focdebug 测试信号测 RTT 链路能带多少数据。先关掉界面、Ozone 和其他 J-Link 工具。
+
+```bash
+.venv/bin/python -m msupper.bench stream  --seconds 20                  # 1 kHz 连续流：帧率、丢帧、校验错误
+.venv/bin/python -m msupper.bench flood   --seconds 10                  # foc flood：链路吞吐上限（KB/s）
+.venv/bin/python -m msupper.bench capture --count 10 --out bench_out    # 连续 10 次 foc step：抓取完整性和上传耗时
+```
+
+`capture` 把每次抓到的 RL 电流阶跃和解析解（τ = L/R，参数同 `focdebug.h`）比较，`--out` 时把最后一次存成 CSV 和 PNG。公共参数：`--address`（默认 `127.0.0.1:19020`，空字符串 = USB）、`--device`、`--elf`、`--poll-ms`（默认 5，和界面一致）。
+
 ## 3. 目录
 
 | 路径 | 内容 |
 |---|---|
 | `msupper/__main__.py` | 入口：高分屏缩放策略、Fusion 样式、字体 |
-| `msupper/protocol.py` | 帧编码 / 增量解析、CRC-16/CCITT-FALSE（与固件 `scope.c` 对应） |
+| `msupper/protocol.py` | 帧编码 / 增量解析（DATA、META、CAP_META、CAP_DATA）、CRC-16/CCITT-FALSE（与固件 `scope.c` 对应） |
+| `msupper/capture.py` | `CaptureAssembler`：把 CAP_META + CAP_DATA 拼成一次抓取（`Capture`，已按 scale 换成物理量，时间以触发点为 0） |
+| `msupper/bench.py` | 命令行链路测试：连续流、吞吐上限、触发抓取（第 2.2 节） |
 | `msupper/store.py` | 线程安全环形缓冲（容量按时长和内存上限换算）、`seq` 丢帧和 MCU 复位检测、概览包络 |
 | `msupper/recording.py` | 录制文件写入（`Recorder`）和读取（`read_recording`、回放用的 `read_into`） |
 | `msupper/transport.py` | 链路：`RttTransport`（pylink，RTT 上行 1 = scope，上行 0 = 日志，下行 0 = console）、`DemoTransport` |
@@ -65,6 +81,7 @@ t, da = rec.t, rec.values[rec.names.index("da")]   # numpy 数组，丢帧处时
 | `msupper/mainwindow.py` | 主窗口：连接 / 通道 / 记录 / 统计侧栏，曲线和概览条，控制台 |
 | `tests/test_protocol.py` | 协议和缓冲的单元测试 |
 | `tests/test_recording.py` | 缓存容量、概览包络、录制读写的单元测试 |
+| `tests/test_capture.py` | 抓取帧编解码和拼装（乱序、缺帧、编号不符）的单元测试 |
 
 ## 4. 链路规则
 
@@ -72,7 +89,7 @@ t, da = rec.t, rec.values[rec.names.index("da")]   # numpy 数组，丢帧处时
 |---|---|
 | 一个 J-Link 同时只给一个工具 | 用上位机时关掉 Ozone 和 `rtt` 目标，否则 RTT 数据会被别的工具读走 |
 | 连接时丢弃旧数据 | RTT 缓冲里积压的是没人读时留下的旧帧，连接后先清空，统计从 0 开始 |
-| 丢帧 | `seq` 跳变累计；固件侧也有计数（`foc scope` 打印 `host frames dropped`） |
+| 丢帧 | `seq` 跳变累计；固件侧也有计数（`foc scope` 打印 `frames dropped` 和 `queue overflow`） |
 | MCU 复位 | `seq` 变小时清空曲线，统计里记一次“复位” |
 
 ## 5. 待办
@@ -80,4 +97,5 @@ t, da = rec.t, rec.values[rec.names.index("da")]   # numpy 数组，丢帧处时
 | 项目 | 说明 |
 |---|---|
 | 串口链路 | 固件 USART3 写好后，加一个 `SerialTransport`（pyserial），协议不变 |
+| 界面显示抓取 | 把 `CaptureAssembler` 接进 `session.py`，抓到后在单独的曲线页显示 |
 | 打包 | 需要给别人用时用 PyInstaller 打成单文件 |
