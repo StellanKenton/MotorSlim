@@ -487,7 +487,8 @@ void focDebugRun(uint32_t nowMs) {
 
     if (gFocDebugFloodOn != 0U) {
         lValues[FOCDEBUG_CH_U] = (float)(nowMs - gFocDebugFloodStartMs);
-        while (scopeGetFreeBytes() >= lFrameBytes) {
+        /* Room for two frames: scopeSend() may put a META in front of the DATA */
+        while (scopeGetFreeBytes() >= (FOCDEBUG_FLOOD_FRAMES_FREE * lFrameBytes)) {
             if (scopeSend(lValues, (uint8_t)FOCDEBUG_SCOPE_CHANNELS) != SCOPE_OK) {
                 break;
             }

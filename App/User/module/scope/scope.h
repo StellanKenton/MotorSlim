@@ -72,7 +72,7 @@ extern "C" {
 /* Capture RAM: 6 channels x 1024 samples of int16 */
 #define SCOPE_CAPTURE_BUFFER_BYTES      12288U
 #define SCOPE_CAPTURE_MAX_SAMPLES       0xFFFFU
-#define SCOPE_CAPTURE_RESERVE_BYTES     512U    /* port space kept free for the stream during upload */
+#define SCOPE_CAPTURE_RESERVE_BYTES     2048U   /* port space kept for the stream during upload: ~60 ms at 1 kHz x 6 ch, covers J-Link read pauses */
 #define SCOPE_CAPTURE_STALL_MS          2000U   /* upload given up after this long without progress */
 
 typedef enum {

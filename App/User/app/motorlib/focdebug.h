@@ -55,6 +55,7 @@ extern "C" {
 #define FOCDEBUG_STEP_V                 1.0f    /* "foc step" toggles u between 0 V and this */
 #define FOCDEBUG_CAPTURE_PRE_PERCENT    20U     /* Part of a capture before the step */
 #define FOCDEBUG_PERCENT                100U
+#define FOCDEBUG_FLOOD_FRAMES_FREE      2U      /* "foc flood" writes only while two frames fit */
 
 /* Host scope channels, the same for the stream and the capture */
 #define FOCDEBUG_SCOPE_NAMES            "u,i,theta,da,db,dc"

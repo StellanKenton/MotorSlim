@@ -29,7 +29,7 @@ port_files:
 | `scopeConfig(names, count, periodUs)` | 与 `scopeSend()` 同一上下文 | `names` 用 `,` 分隔，个数必须等于 `count`（1–8），总长 ≤ 245 byte；`seq` 归零，下一次发送先发 META |
 | `scopeSend(values, count)` | 任务或 ISR，但始终是同一个上下文 | `count` 必须等于配置值；链路满时整帧丢弃、返回 port 状态码，`seq` 照样加 1 |
 | `scopeQueuePush(values)` | 一个 ISR | 通道数取配置值；队列（`SCOPE_QUEUE_DEPTH` = 64 拍）满时丢弃并计数，返回 `SCOPE_ERR_FULL` |
-| `scopeRun(nowMs)` | 主循环任务，每几 ms | 把队列发完；有抓好的数据时上传（每次只发链路放得下的帧，并给连续流留 512 byte） |
+| `scopeRun(nowMs)` | 主循环任务，每几 ms | 把队列发完；有抓好的数据时上传（每次只发链路放得下的帧，并给连续流留 2048 byte） |
 | `scopeGetDropCount()` | 任意 | 开机以来 port 丢弃的帧数 |
 | `scopeGetQueueOverflowCount()` | 任意 | 开机以来队列满丢掉的样本数 |
 | `scopeGetFreeBytes()` | 与 `scopeSend()` 同一上下文 | port 当前可写字节数 |
@@ -68,7 +68,7 @@ port_files:
 | `SCOPE_META_INTERVAL` | 100 帧 | 两次 META 之间的 DATA 帧数 |
 | `SCOPE_QUEUE_DEPTH` | 64 | 连续流队列深度（拍），能扛住主循环卡顿的时间 = 64 × 连续流周期 |
 | `SCOPE_CAPTURE_BUFFER_BYTES` | 12288 byte | 抓取环形缓冲，占 RAM |
-| `SCOPE_CAPTURE_RESERVE_BYTES` | 512 byte | 上传抓取时给连续流留的链路空间 |
+| `SCOPE_CAPTURE_RESERVE_BYTES` | 2048 byte | 上传抓取时给连续流留的链路空间。实测 512 byte 时远程 J-Link 读取偶尔停顿超过 15 ms，连续流会丢约 0.75% 的帧；2048 byte 时为 0 |
 | `SCOPE_CAPTURE_STALL_MS` | 2000 ms | 上传没有进展多久后放弃 |
 
 ## port 必填项
