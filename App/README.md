@@ -13,7 +13,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | 位置传感器 | AS5600（I2C1，待实现） |
 | 日志 | `LOG_*` → SEGGER RTT 通道 0 |
 | 调试命令行 | console，RTT 下行通道 0 输入，回复走 `LOG_*`，见 [console.md](User/module/console/console.md) |
-| 实时曲线 | scope，二进制帧走 RTT 上行通道 1，电脑端用 [Upper](../Upper/README.md) 画图，见 [scope.md](User/module/scope/scope.md)。两条路：1 kHz 连续流；20 kHz 触发抓取（存 RAM，抓满后再上传） |
+| 实时曲线（波形采集统一按此） | scope，二进制帧走 RTT 上行通道 1，电脑端用 [Upper](../Upper/README.md) 画图，见 [scope.md](User/module/scope/scope.md)。两条路：**1 kHz 连续流**看慢变量和稳态（id/iq、转速、电压）：控制中断里每 20 拍取平均后 `scopeQueuePush()`，角度类量取最新值不平均；**20 kHz 触发抓取**看快过程（电流环阶跃、振荡、高速相电流）：控制中断里 `scopeCaptureSample()`，在施加阶跃的同一拍先 `scopeCaptureTrigger()`，抓满后由 comm 任务上传。2026-12-14 实测两条路同时跑都不丢帧，连续流只占 RTT 上限（约 200 KB/s）的 16%，见 [Upper/README.md](../Upper/README.md) 2.2 节。Ozone 采样和串口不作为看波形的手段 |
 | 快速中断 | TIM6 20 kHz（优先级 1），在 TIM1 触发的 ADC 中断写好之前代替电流环中断，用来搭数据通路和测耗时 |
 | 上位机通信 | USART3（待实现） |
 | 升级 | 不用 Bootloader、不做升级，App 占满 flash，从 0x08000000 运行，用 J-Link 烧录 |
