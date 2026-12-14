@@ -1,4 +1,4 @@
-# Shared ignores; App/, Boot/ and Upper/ add their own .gitignore.
+# Shared ignores; App/ and Upper/ add their own .gitignore.
 build/
 __pycache__/
 *.pyc

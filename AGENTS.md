@@ -5,7 +5,6 @@ Every new session must begin by reading this AGENTS.md, then [Rule/rule.md](Rule
 | Project | Read first |
 |---|---|
 | `App/` | [App/README.md](App/README.md) |
-| `Boot/` | [Boot/README.md](Boot/README.md) |
 | `Upper/` | [Upper/README.md](Upper/README.md) |
 | `Ozone/` | [Ozone/README.md](Ozone/README.md) |
 

@@ -7,7 +7,7 @@ port_files:
 
 # log
 
-分级日志。core（`log.*`、`logfmt.*`）与 Boot 共用，不随工程改；换输出通道、换时间戳来源只改 `portlog.*`。
+分级日志。core（`log.*`、`logfmt.*`）与芯片无关，不随工程改；换输出通道、换时间戳来源只改 `portlog.*`。
 
 ## 文件
 

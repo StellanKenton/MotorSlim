@@ -9,14 +9,13 @@
 | 工程 | 入口文档 |
 |---|---|
 | `App/` | [App/README.md](../App/README.md) |
-| `Boot/` | [Boot/README.md](../Boot/README.md) |
 | `Upper/` | [Upper/README.md](../Upper/README.md) |
 
 全仓共用的协议文档放在 `Shared/Docum/`；只属于一个工程的文档留在该工程里。
 
 新增子目录或 md 文件时，必须同时更新父目录的总文档。根目录的总文档是 [README.md](../README.md) 和 [AGENTS.md](../AGENTS.md)。
 
-## 2. 程序编写约束（App、Boot 的 C 代码）
+## 2. 程序编写约束（App 的 C 代码）
 
 - 硬规则：宏定义和所有 `typedef` 定义必须放在 `.h` 文件中，不能放在 `.c` 文件中，没有例外。
 - 注释使用英语，在关键的地方需要添加注释。

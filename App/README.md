@@ -16,7 +16,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | 实时曲线 | scope，二进制帧走 RTT 上行通道 1，电脑端用 [Upper](../Upper/README.md) 画图，见 [scope.md](User/module/scope/scope.md)。两条路：1 kHz 连续流；20 kHz 触发抓取（存 RAM，抓满后再上传） |
 | 快速中断 | TIM6 20 kHz（优先级 1），在 TIM1 触发的 ADC 中断写好之前代替电流环中断，用来搭数据通路和测耗时 |
 | 上位机通信 | USART3（待实现） |
-| 升级 | 暂不做，App 占满 flash，从 0x08000000 运行 |
+| 升级 | 不用 Bootloader、不做升级，App 占满 flash，从 0x08000000 运行，用 J-Link 烧录 |
 
 ## 2. 目录
 
@@ -139,7 +139,7 @@ cmake --build --preset debug --target rtt     # JLinkRTTLogger 把 RTT 通道 0 
 | 文件模板 | `User/app/taskmanager.h` / `taskmanager.c` 的文件头、函数注释和文件尾 |
 | 任务 | 新任务放在 `User/app/<name>/<name>task.*`，提供 `xxxTaskInit()`（成功返回 1）和 `xxxTaskRun()`，加入 `main.c` 的 `gMainTasks[]`；`TASKMANAGER_MAX_TASKS` 为 8 |
 | console 命令 | 由所属模块注册，不改 `console.c`；处理函数在 background 任务里同步执行，不能耗时 |
-| 日志 | 只在主循环上下文调用；log core 与 Boot 共用，只改 `portlog.*` |
+| 日志 | 只在主循环上下文调用；log core 与芯片无关，不随工程改，只改 `portlog.*` |
 | 中断优先级 | 4 位抢占优先级（复位默认分组）。RTT 写入时用 BASEPRI 屏蔽优先级 ≥ 2 的中断（`SEGGER_RTT_MAX_INTERRUPT_PRIORITY` = 0x20），所以电流环 ADC 中断必须设为 0 或 1；SysTick 为 15 |
 
 ## 7. 待办

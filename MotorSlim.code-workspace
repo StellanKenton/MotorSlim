@@ -1,7 +1,6 @@
 {
     "folders": [
         { "name": "App", "path": "App" },
-        { "name": "Boot", "path": "Boot" },
         { "name": "Upper", "path": "Upper" },
         { "name": "Ozone", "path": "Ozone" },
         { "name": "Rule", "path": "Rule" },

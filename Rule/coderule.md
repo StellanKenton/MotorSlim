@@ -1,10 +1,10 @@
 # 代码与文档规则（全仓通用）
 
-App、Boot 两个 C 工程共用本文；Upper（Python）只适用第 1、4、7 节，其余见 [rule.md](rule.md)。各工程的差异（RTOS 或裸机、资源上限、模板文件、厂商代码、专用规则）写在各自的入口规则里。
+C 工程（App）遵循本文；Upper（Python）只适用第 1、4、7 节，其余见 [rule.md](rule.md)。各工程的差异（RTOS 或裸机、资源上限、模板文件、厂商代码、专用规则）写在各自的入口规则里。
 
 ## 1. 环境与文本约束
 
-- 环境：Visual Studio Code；Windows 11 或 Linux（WSL2 容器）。App、Boot 的编译、烧录、RTT 统一走 Device Tool；Upper 的运行方法见其入口文档。
+- 环境：Visual Studio Code；Windows 11 或 Linux（WSL2 容器）。App 的编译、烧录、RTT 见 [App/README.md](../App/README.md) 第 4 节；Upper 的运行方法见其入口文档。
 - 代码注释使用英文；新增 md 默认使用中文。
 - 文本编码统一为 UTF-8，缩进统一为 4 个空格，换行统一为 LF。
 - 每个文本文件以且仅以一个换行符结尾。
@@ -23,12 +23,12 @@ App、Boot 两个 C 工程共用本文；Upper（Python）只适用第 1、4、7
 - 提交前自检：如果本次改动新增了宏、`typedef`、枚举别名、函数指针类型，必须逐项确认它们位于 `.h` 文件；出现在 `.c` 文件即视为违规。
 - 日志的输出统一使用 `LOG_I`、`LOG_W`、`LOG_E` 等宏，不能直接调用底层日志函数或自己实现日志输出。
 - 代码中禁止直接使用 `printf`、`puts`、`putchar` 等标准库函数输出日志或调试信息。
-- `User/module/log/` 的 core 与其他工程共用（共用范围见工程入口规则），除非明确要求，不要修改；需要适配时改 `portlog.*`。
+- `User/module/log/` 的 core 与芯片无关，除非明确要求，不要修改；需要适配时改 `portlog.*`。
 - `Firmware/` 下的厂商代码保持原样，配置放在 `User/` 下（具体文件见工程入口规则）。
 
 ## 2.1 新增 C/H 文件模板约束
 
-- 默认模板来源：所在工程入口规则指定的 `.c` / `.h` 文件（app 为 `taskmanager.*`，boot 为 `boot.*`）的文件头、文件尾格式：
+- 默认模板来源：所在工程入口规则指定的 `.c` / `.h` 文件（App 为 `taskmanager.*`）的文件头、文件尾格式：
 
 ```c
 /************************************************************************************
@@ -163,8 +163,7 @@ if (x) {
 
 | 工程 | 位置 |
 |---|---|
-| App | [App/rule/rule.md](../App/rule/rule.md) 第 3 节（待定） |
-| Boot | [Boot/rule/rule.md](../Boot/rule/rule.md) 第 3 节（flash 分区、掉电安全、跳转） |
+| App | [App/README.md](../App/README.md) 第 6 节 |
 
 ## 10. 提交前自检清单
 
@@ -172,7 +171,7 @@ if (x) {
 |---|---|
 | 宏 / `typedef` 位置 | 全部在 `.h` 中 |
 | 文件头尾 | 新增文件有文件头和 `End of file` 尾注释 |
-| 编译 | 构建通过（app、boot 用 Device Tool Build），编译器零警告 |
+| 编译 | 构建通过（App 用 `cmake --build --preset debug`），编译器零警告 |
 | 日志 | 无 `printf` / `puts` / `putchar`，ISR 中无 `LOG_*` |
 | 等待循环 | 都有超时并返回状态码 |
 | 文档 | 改了接口或目录，对应主文档和父目录总文档已同步 |
