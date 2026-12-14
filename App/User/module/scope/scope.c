@@ -14,6 +14,8 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "stm32g4xx.h"
+
 #include "portscope.h"
 
 /* CRC-16/CCITT-FALSE, polynomial 0x1021, MSB first */
@@ -63,6 +65,35 @@ static uint32_t gScopeSinceMeta = 0U;
 /* Written by the producer, read from the main loop: 32-bit access is atomic on Cortex-M */
 static volatile uint32_t gScopeDropCount = 0U;
 
+/* Stream queue: the producer ISR advances head, scopeRun() advances tail */
+static float gScopeQueue[SCOPE_QUEUE_DEPTH][SCOPE_MAX_CHANNELS];
+static volatile uint32_t gScopeQueueHead = 0U;
+static volatile uint32_t gScopeQueueTail = 0U;
+static volatile uint32_t gScopeQueueOverflow = 0U;
+
+/* Capture configuration: main loop only, while idle */
+static int16_t gScopeCapBuffer[SCOPE_CAPTURE_BUFFER_BYTES / SCOPE_CAP_VALUE_BYTES];
+static char gScopeCapNames[SCOPE_NAMES_MAX_LENGTH];
+static uint8_t gScopeCapNamesLength = 0U;
+static uint8_t gScopeCapCount = 0U;     /* 0 = not configured */
+static uint32_t gScopeCapPeriodUs = 0U;
+static float gScopeCapScales[SCOPE_MAX_CHANNELS];
+static float gScopeCapInvScales[SCOPE_MAX_CHANNELS];
+static uint16_t gScopeCapSamples = 0U;
+static uint16_t gScopeCapPre = 0U;
+/* Owner: the ISR while ARMED / TRIGGERED, the main loop otherwise */
+static volatile eScopeCaptureState gScopeCapState = eSCOPE_CAPTURE_IDLE;
+static volatile uint16_t gScopeCapWrite = 0U;
+static volatile uint16_t gScopeCapFilled = 0U;
+static volatile uint16_t gScopeCapPost = 0U;
+/* Upload progress: main loop only */
+static uint16_t gScopeCapNext = 0U;
+static uint8_t gScopeCapMetaSent = 0U;
+static uint32_t gScopeCapStartMs = 0U;
+static uint32_t gScopeCapProgressMs = 0U;
+static uint32_t gScopeCapBytes = 0U;
+static stScopeCaptureInfo gScopeCapInfo = {0U, 0U, 0U, 0U, 0U, 0U};
+
 /**
 * @brief  : CRC-16/CCITT-FALSE.
 * @param  : data Bytes to check.
@@ -90,6 +121,54 @@ static void scopePutU32(uint8_t *dst, uint32_t value) {
     dst[1] = (uint8_t)((value >> 8) & 0xFFU);
     dst[2] = (uint8_t)((value >> 16) & 0xFFU);
     dst[3] = (uint8_t)((value >> 24) & 0xFFU);
+}
+
+/**
+* @brief  : Store a uint16 little-endian.
+* @param  : dst   Destination, 2 bytes.
+* @param  : value Value to store.
+* @return : None
+**/
+static void scopePutU16(uint8_t *dst, uint16_t value) {
+    dst[0] = (uint8_t)(value & 0xFFU);
+    dst[1] = (uint8_t)(value >> 8);
+}
+
+/**
+* @brief  : Check a name list against its channel count.
+* @param  : names     Names separated by ','.
+* @param  : count     Expected number of names.
+* @param  : maxLength Longest accepted list in byte.
+* @param  : length    Length of the list in byte.
+* @return : SCOPE_OK, or SCOPE_ERR_PARAM.
+**/
+static int8_t scopeCheckNames(const char *names, uint8_t count, uint32_t maxLength, uint32_t *length) {
+    uint32_t lLength = 0U;
+    uint32_t lSeparators = 0U;
+
+    if ((names == NULL) || (count == 0U) || (count > SCOPE_MAX_CHANNELS)) {
+        return SCOPE_ERR_PARAM;
+    }
+    while ((lLength < maxLength) && (names[lLength] != '\0')) {
+        if (names[lLength] == SCOPE_NAME_SEPARATOR) {
+            lSeparators++;
+        }
+        lLength++;
+    }
+    if ((lLength == 0U) || (names[lLength] != '\0') || ((lSeparators + 1U) != (uint32_t)count)) {
+        return SCOPE_ERR_PARAM;
+    }
+    *length = lLength;
+    return SCOPE_OK;
+}
+
+/**
+* @brief  : Bytes of a whole frame around a payload.
+* @param  : payloadLen Payload length in byte.
+* @return : Frame length in byte.
+**/
+static uint32_t scopeFrameBytes(uint32_t payloadLen) {
+    return SCOPE_HEADER_BYTES + payloadLen + SCOPE_CRC_BYTES;
 }
 
 /**
@@ -147,22 +226,12 @@ int8_t scopeInit(void) {
 * @param  : periodUs Time between two scopeSend() calls (us), > 0.
 * @return : SCOPE_OK, or SCOPE_ERR_PARAM if a value is out of range or the names
 *             do not match count.
-* @note   : Same context as scopeSend(); the next scopeSend() sends META first.
+* @note   : Main loop, before any producer runs; the next scopeSend() sends META first.
 **/
 int8_t scopeConfig(const char *names, uint8_t count, uint32_t periodUs) {
     uint32_t lLength = 0U;
-    uint32_t lSeparators = 0U;
 
-    if ((names == NULL) || (count == 0U) || (count > SCOPE_MAX_CHANNELS) || (periodUs == 0U)) {
-        return SCOPE_ERR_PARAM;
-    }
-    while ((lLength < SCOPE_NAMES_MAX_LENGTH) && (names[lLength] != '\0')) {
-        if (names[lLength] == SCOPE_NAME_SEPARATOR) {
-            lSeparators++;
-        }
-        lLength++;
-    }
-    if ((lLength == 0U) || (names[lLength] != '\0') || ((lSeparators + 1U) != (uint32_t)count)) {
+    if ((periodUs == 0U) || (scopeCheckNames(names, count, SCOPE_NAMES_MAX_LENGTH, &lLength) != SCOPE_OK)) {
         return SCOPE_ERR_PARAM;
     }
 
@@ -181,7 +250,7 @@ int8_t scopeConfig(const char *names, uint8_t count, uint32_t periodUs) {
 * @param  : count  Number of values, must equal the configured count.
 * @return : SCOPE_OK when sent, SCOPE_ERR_PARAM / SCOPE_ERR_NOT_READY, or the
 *             port status when the frame was dropped (seq still advances).
-* @note   : Task or ISR context, always the same one; never concurrent with scopeConfig().
+* @note   : One task context, the same as scopeRun(); never concurrent with scopeConfig().
 **/
 int8_t scopeSend(const float *values, uint8_t count) {
     uint8_t *lPayload = &gScopeFrame[SCOPE_HEADER_BYTES];
@@ -215,6 +284,162 @@ int8_t scopeSend(const float *values, uint8_t count) {
 }
 
 /**
+* @brief  : Queue one sample of every configured channel for scopeRun().
+* @param  : values Channel values, as many as configured.
+* @return : SCOPE_OK, SCOPE_ERR_NOT_READY, or SCOPE_ERR_FULL when the queue is full.
+* @note   : One ISR (or task) context only. Never calls the port.
+**/
+int8_t scopeQueuePush(const float *values) {
+    uint32_t lHead = gScopeQueueHead;
+    uint32_t lNext = (lHead + 1U) % SCOPE_QUEUE_DEPTH;
+
+    if ((gScopeCount == 0U) || (values == NULL)) {
+        return SCOPE_ERR_NOT_READY;
+    }
+    if (lNext == gScopeQueueTail) {
+        gScopeQueueOverflow++;
+        return SCOPE_ERR_FULL;
+    }
+    memcpy(gScopeQueue[lHead], values, (uint32_t)gScopeCount * SCOPE_VALUE_BYTES);
+    /* The entry must be complete before the reader can see the new head */
+    __DMB();
+    gScopeQueueHead = lNext;
+    return SCOPE_OK;
+}
+
+/**
+* @brief  : Send one capture frame if the port has room for it plus the stream reserve.
+* @param  : type       SCOPE_TYPE_CAP_META or SCOPE_TYPE_CAP_DATA.
+* @param  : payloadLen Payload length in byte, already at gScopeFrame[4].
+* @param  : nowMs      Current time (ms).
+* @return : 1 when sent, 0 when it does not fit yet.
+**/
+static uint8_t scopeCaptureWrite(uint8_t type, uint32_t payloadLen, uint32_t nowMs) {
+    uint32_t lBytes = scopeFrameBytes(payloadLen);
+
+    if (portScopeGetFree() < (lBytes + SCOPE_CAPTURE_RESERVE_BYTES)) {
+        return 0U;
+    }
+    if (scopeWriteFrame(type, (uint8_t)payloadLen) != PORTSCOPE_OK) {
+        return 0U;
+    }
+    gScopeCapBytes += lBytes;
+    gScopeCapProgressMs = nowMs;
+    return 1U;
+}
+
+/**
+* @brief  : Build the CAP_META payload in gScopeFrame.
+* @param  : None
+* @return : Payload length in byte.
+**/
+static uint32_t scopeCaptureBuildMeta(void) {
+    uint8_t *lPayload = &gScopeFrame[SCOPE_HEADER_BYTES];
+    uint32_t lScaleBytes = (uint32_t)gScopeCapCount * SCOPE_CAP_SCALE_BYTES;
+
+    scopePutU16(&lPayload[0], gScopeCapInfo.id);
+    scopePutU32(&lPayload[2], gScopeCapPeriodUs);
+    scopePutU16(&lPayload[6], gScopeCapSamples);
+    scopePutU16(&lPayload[8], gScopeCapPre);
+    lPayload[10] = gScopeCapCount;
+    memcpy(&lPayload[SCOPE_CAP_META_FIXED_BYTES], gScopeCapScales, lScaleBytes);
+    memcpy(&lPayload[SCOPE_CAP_META_FIXED_BYTES + lScaleBytes], gScopeCapNames, gScopeCapNamesLength);
+    return SCOPE_CAP_META_FIXED_BYTES + lScaleBytes + gScopeCapNamesLength;
+}
+
+/**
+* @brief  : Build one CAP_DATA payload with up to `samples` samples from gScopeCapNext.
+* @param  : samples Samples to put in this frame.
+* @return : Payload length in byte.
+* @note   : The ring is full when the capture is done, so the oldest sample sits at
+*             the write index.
+**/
+static uint32_t scopeCaptureBuildData(uint32_t samples) {
+    uint8_t *lPayload = &gScopeFrame[SCOPE_HEADER_BYTES];
+    uint32_t lSampleBytes = (uint32_t)gScopeCapCount * SCOPE_CAP_VALUE_BYTES;
+    uint32_t lIndex = ((uint32_t)gScopeCapWrite + gScopeCapNext) % gScopeCapSamples;
+    uint32_t lDone;
+
+    scopePutU16(&lPayload[0], gScopeCapInfo.id);
+    scopePutU16(&lPayload[2], gScopeCapNext);
+    for (lDone = 0U; lDone < samples; lDone++) {
+        memcpy(&lPayload[SCOPE_CAP_DATA_FIXED_BYTES + (lDone * lSampleBytes)],
+               &gScopeCapBuffer[lIndex * gScopeCapCount], lSampleBytes);
+        lIndex = (lIndex + 1U) % gScopeCapSamples;
+    }
+    return SCOPE_CAP_DATA_FIXED_BYTES + (samples * lSampleBytes);
+}
+
+/**
+* @brief  : Send as much of the finished capture as fits; give up after a stall.
+* @param  : nowMs Current time (ms).
+* @return : None
+**/
+static void scopeCaptureUpload(uint32_t nowMs) {
+    uint32_t lPerFrame = (SCOPE_PAYLOAD_MAX_BYTES - SCOPE_CAP_DATA_FIXED_BYTES) /
+                         ((uint32_t)gScopeCapCount * SCOPE_CAP_VALUE_BYTES);
+    uint32_t lSamples;
+    uint32_t lPayloadLen;
+
+    if (gScopeCapMetaSent == 0U) {
+        lPayloadLen = scopeCaptureBuildMeta();
+        gScopeCapMetaSent = scopeCaptureWrite(SCOPE_TYPE_CAP_META, lPayloadLen, nowMs);
+    }
+    while ((gScopeCapMetaSent != 0U) && (gScopeCapNext < gScopeCapSamples)) {
+        lSamples = (uint32_t)gScopeCapSamples - gScopeCapNext;
+        if (lSamples > lPerFrame) {
+            lSamples = lPerFrame;
+        }
+        lPayloadLen = scopeCaptureBuildData(lSamples);
+        if (scopeCaptureWrite(SCOPE_TYPE_CAP_DATA, lPayloadLen, nowMs) == 0U) {
+            break;
+        }
+        gScopeCapNext = (uint16_t)(gScopeCapNext + lSamples);
+    }
+
+    if (gScopeCapNext >= gScopeCapSamples) {
+        gScopeCapInfo.uploads++;
+        gScopeCapInfo.lastUploadMs = nowMs - gScopeCapStartMs;
+        gScopeCapInfo.lastUploadBytes = gScopeCapBytes;
+        gScopeCapState = eSCOPE_CAPTURE_IDLE;
+    } else if ((uint32_t)(nowMs - gScopeCapProgressMs) >= SCOPE_CAPTURE_STALL_MS) {
+        gScopeCapInfo.aborts++;
+        gScopeCapState = eSCOPE_CAPTURE_IDLE;
+    }
+}
+
+/**
+* @brief  : Drain the stream queue and upload a finished capture.
+* @param  : nowMs Current time (ms), for upload timing and the stall timeout.
+* @return : None
+* @note   : One task context, the same as scopeSend(). Call every few ms.
+**/
+void scopeRun(uint32_t nowMs) {
+    uint32_t lTail = gScopeQueueTail;
+
+    while (lTail != gScopeQueueHead) {
+        /* Read the entry only after seeing the head that published it */
+        __DMB();
+        (void)scopeSend(gScopeQueue[lTail], gScopeCount);
+        lTail = (lTail + 1U) % SCOPE_QUEUE_DEPTH;
+        gScopeQueueTail = lTail;
+    }
+
+    if (gScopeCapState == eSCOPE_CAPTURE_DONE) {
+        __DMB();
+        gScopeCapNext = 0U;
+        gScopeCapMetaSent = 0U;
+        gScopeCapBytes = 0U;
+        gScopeCapStartMs = nowMs;
+        gScopeCapProgressMs = nowMs;
+        gScopeCapState = eSCOPE_CAPTURE_UPLOADING;
+    }
+    if (gScopeCapState == eSCOPE_CAPTURE_UPLOADING) {
+        scopeCaptureUpload(nowMs);
+    }
+}
+
+/**
 * @brief  : Frames dropped by the port since boot.
 * @param  : None
 * @return : Drop count.
@@ -222,6 +447,201 @@ int8_t scopeSend(const float *values, uint8_t count) {
 **/
 uint32_t scopeGetDropCount(void) {
     return gScopeDropCount;
+}
+
+/**
+* @brief  : Stream samples lost because the queue was full.
+* @param  : None
+* @return : Overflow count since boot.
+* @note   : Any context.
+**/
+uint32_t scopeGetQueueOverflowCount(void) {
+    return gScopeQueueOverflow;
+}
+
+/**
+* @brief  : Bytes the port can take right now.
+* @param  : None
+* @return : Free port space in byte, 0 before scopeInit().
+* @note   : Same context as scopeSend().
+**/
+uint32_t scopeGetFreeBytes(void) {
+    return (gScopeReady != 0U) ? portScopeGetFree() : 0U;
+}
+
+/**
+* @brief  : Set the capture channels; the ring holds as many samples as fit.
+* @param  : names    Channel names separated by ','.
+* @param  : count    Number of names, 1..SCOPE_MAX_CHANNELS.
+* @param  : periodUs Time between two scopeCaptureSample() calls (us), > 0.
+* @param  : scales   Value of one int16 step per channel, > 0 (value = raw x scale).
+* @return : SCOPE_OK, SCOPE_ERR_PARAM, or SCOPE_ERR_BUSY if a capture is running.
+* @note   : Main loop, while the capture is idle.
+**/
+int8_t scopeCaptureConfig(const char *names, uint8_t count, uint32_t periodUs, const float *scales) {
+    uint32_t lLength = 0U;
+    uint32_t lMaxNames;
+    uint32_t lSamples;
+    uint32_t lIndex;
+
+    if (gScopeCapState != eSCOPE_CAPTURE_IDLE) {
+        return SCOPE_ERR_BUSY;
+    }
+    if ((count == 0U) || (count > SCOPE_MAX_CHANNELS) || (periodUs == 0U) || (scales == NULL)) {
+        return SCOPE_ERR_PARAM;
+    }
+    lMaxNames = SCOPE_PAYLOAD_MAX_BYTES - SCOPE_CAP_META_FIXED_BYTES - ((uint32_t)count * SCOPE_CAP_SCALE_BYTES);
+    if (scopeCheckNames(names, count, lMaxNames, &lLength) != SCOPE_OK) {
+        return SCOPE_ERR_PARAM;
+    }
+    for (lIndex = 0U; lIndex < count; lIndex++) {
+        if (!(scales[lIndex] > 0.0f)) {
+            return SCOPE_ERR_PARAM;
+        }
+    }
+
+    memcpy(gScopeCapNames, names, lLength);
+    gScopeCapNamesLength = (uint8_t)lLength;
+    for (lIndex = 0U; lIndex < count; lIndex++) {
+        gScopeCapScales[lIndex] = scales[lIndex];
+        gScopeCapInvScales[lIndex] = 1.0f / scales[lIndex];
+    }
+    lSamples = (SCOPE_CAPTURE_BUFFER_BYTES / SCOPE_CAP_VALUE_BYTES) / count;
+    gScopeCapSamples = (uint16_t)((lSamples > SCOPE_CAPTURE_MAX_SAMPLES) ? SCOPE_CAPTURE_MAX_SAMPLES : lSamples);
+    gScopeCapCount = count;
+    gScopeCapPeriodUs = periodUs;
+    gScopeCapInfo.samples = gScopeCapSamples;
+    return SCOPE_OK;
+}
+
+/**
+* @brief  : Start filling the ring; the trigger is accepted once preSamples are in.
+* @param  : preSamples Samples kept before the trigger, < samples per capture.
+* @return : SCOPE_OK, SCOPE_ERR_NOT_READY, SCOPE_ERR_PARAM or SCOPE_ERR_BUSY.
+* @note   : Main loop.
+**/
+int8_t scopeCaptureArm(uint16_t preSamples) {
+    if ((gScopeReady == 0U) || (gScopeCapCount == 0U)) {
+        return SCOPE_ERR_NOT_READY;
+    }
+    if (preSamples >= gScopeCapSamples) {
+        return SCOPE_ERR_PARAM;
+    }
+    if (gScopeCapState != eSCOPE_CAPTURE_IDLE) {
+        return SCOPE_ERR_BUSY;
+    }
+    gScopeCapPre = preSamples;
+    gScopeCapWrite = 0U;
+    gScopeCapFilled = 0U;
+    gScopeCapPost = 0U;
+    gScopeCapInfo.id++;
+    /* The ISR may start writing as soon as it sees ARMED */
+    __DMB();
+    gScopeCapState = eSCOPE_CAPTURE_ARMED;
+    return SCOPE_OK;
+}
+
+/**
+* @brief  : Drop an armed or triggered capture that has not finished.
+* @param  : None
+* @return : None
+* @note   : Main loop. A capture that is already done or uploading is kept.
+**/
+void scopeCaptureCancel(void) {
+    __disable_irq();
+    if ((gScopeCapState == eSCOPE_CAPTURE_ARMED) || (gScopeCapState == eSCOPE_CAPTURE_TRIGGERED)) {
+        gScopeCapState = eSCOPE_CAPTURE_IDLE;
+    }
+    __enable_irq();
+}
+
+/**
+* @brief  : Whether a trigger would be accepted now.
+* @param  : None
+* @return : 1 when armed with the pre-trigger samples in, else 0.
+* @note   : Same context as scopeCaptureSample().
+**/
+uint8_t scopeCaptureIsReady(void) {
+    return ((gScopeCapState == eSCOPE_CAPTURE_ARMED) && (gScopeCapFilled >= gScopeCapPre)) ? 1U : 0U;
+}
+
+/**
+* @brief  : Trigger: the next scopeCaptureSample() is sample number `preSamples`.
+* @param  : None
+* @return : SCOPE_OK, or SCOPE_ERR_NOT_READY if not armed or still filling.
+* @note   : Same context as scopeCaptureSample(), called before it in the same period.
+**/
+int8_t scopeCaptureTrigger(void) {
+    if (scopeCaptureIsReady() == 0U) {
+        return SCOPE_ERR_NOT_READY;
+    }
+    gScopeCapPost = (uint16_t)(gScopeCapSamples - gScopeCapPre);
+    gScopeCapState = eSCOPE_CAPTURE_TRIGGERED;
+    return SCOPE_OK;
+}
+
+/**
+* @brief  : Store one sample of every capture channel while armed or triggered.
+* @param  : values Channel values, as many as configured.
+* @return : None
+* @note   : One ISR context only. Values beyond the int16 range saturate.
+**/
+void scopeCaptureSample(const float *values) {
+    eScopeCaptureState lState = gScopeCapState;
+    int16_t *lDst;
+    uint32_t lChannel;
+    float lRaw;
+    uint16_t lWrite;
+
+    if (((lState != eSCOPE_CAPTURE_ARMED) && (lState != eSCOPE_CAPTURE_TRIGGERED)) || (values == NULL)) {
+        return;
+    }
+    lWrite = gScopeCapWrite;
+    lDst = &gScopeCapBuffer[(uint32_t)lWrite * gScopeCapCount];
+    for (lChannel = 0U; lChannel < gScopeCapCount; lChannel++) {
+        lRaw = values[lChannel] * gScopeCapInvScales[lChannel];
+        if (lRaw > SCOPE_INT16_LIMIT) {
+            lRaw = SCOPE_INT16_LIMIT;
+        } else if (lRaw < -SCOPE_INT16_LIMIT) {
+            lRaw = -SCOPE_INT16_LIMIT;
+        }
+        lDst[lChannel] = (int16_t)((lRaw >= 0.0f) ? (lRaw + SCOPE_ROUND_HALF) : (lRaw - SCOPE_ROUND_HALF));
+    }
+    lWrite++;
+    gScopeCapWrite = (lWrite >= gScopeCapSamples) ? 0U : lWrite;
+    if (gScopeCapFilled < gScopeCapSamples) {
+        gScopeCapFilled++;
+    }
+    if (lState == eSCOPE_CAPTURE_TRIGGERED) {
+        gScopeCapPost--;
+        if (gScopeCapPost == 0U) {
+            /* Every sample must be in RAM before the main loop sees DONE */
+            __DMB();
+            gScopeCapState = eSCOPE_CAPTURE_DONE;
+        }
+    }
+}
+
+/**
+* @brief  : Current capture state.
+* @param  : None
+* @return : State.
+* @note   : Any context.
+**/
+eScopeCaptureState scopeCaptureGetState(void) {
+    return gScopeCapState;
+}
+
+/**
+* @brief  : Capture counters and the timing of the last upload.
+* @param  : info Filled on return.
+* @return : None
+* @note   : Main loop.
+**/
+void scopeCaptureGetInfo(stScopeCaptureInfo *info) {
+    if (info != NULL) {
+        *info = gScopeCapInfo;
+    }
 }
 
 /**************************End of file********************************/

@@ -13,7 +13,8 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | 位置传感器 | AS5600（I2C1，待实现） |
 | 日志 | `LOG_*` → SEGGER RTT 通道 0 |
 | 调试命令行 | console，RTT 下行通道 0 输入，回复走 `LOG_*`，见 [console.md](User/module/console/console.md) |
-| 实时曲线 | scope，二进制帧走 RTT 上行通道 1，电脑端用 [Upper](../Upper/README.md) 画图，见 [scope.md](User/module/scope/scope.md) |
+| 实时曲线 | scope，二进制帧走 RTT 上行通道 1，电脑端用 [Upper](../Upper/README.md) 画图，见 [scope.md](User/module/scope/scope.md)。两条路：1 kHz 连续流；20 kHz 触发抓取（存 RAM，抓满后再上传） |
+| 快速中断 | TIM6 20 kHz（优先级 1），在 TIM1 触发的 ADC 中断写好之前代替电流环中断，用来搭数据通路和测耗时 |
 | 上位机通信 | USART3（待实现） |
 | 升级 | 暂不做，App 占满 flash，从 0x08000000 运行 |
 
@@ -29,12 +30,12 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | `User/app/` | `main.*` 启动流程、任务表和主循环；`taskmanager.*` 周期任务调度与统计（文件模板） |
 | `User/app/safety/` | `safetytask.*` 软件保护：母线电压、温度、传感器合理性 |
 | `User/app/sensor/` | `sensortask.*` 传感器采集：AS5600 位置、母线电压和温度等慢速模拟量，滤波后供其他任务使用 |
-| `User/app/comm/` | `commtask.*` 上位机 USART3 收发、协议解析、遥测 |
+| `User/app/comm/` | `commtask.*` 上位机链路：现在调 `focDebugRun()` 把 scope 连续流和抓取上传出去；以后 USART3 收发、协议解析、遥测 |
 | `User/app/alarm/` | `alarmtask.*` 故障收集、消抖、锁存、处理动作 |
 | `User/app/system/` | `systemtask.*` 系统状态与心跳；`sysdebug.*` 系统 console 命令 |
 | `User/app/background/` | `backgroundtask.*` 最低优先级杂务：轮询 console |
-| `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比）和观察变量 `gFocDebugScope`（同时经 scope 发给上位机） |
-| `User/bsp/` | 板级：`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数 |
+| `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比、scope 测试）；TIM6 20 kHz 快速中断里跑 50 Hz 开环电压矢量和一相 RL 模型（2.55 Ω、0.9 mH），产生 scope 连续流、抓取数据和 Ozone 观察变量 `gFocDebugScope` |
+| `User/bsp/` | 板级：`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数，`bspfasttick.*` TIM6 快速周期中断（默认 20 kHz，优先级 1，回调里不能调 RTT） |
 | `User/module/log/` | 日志 core + RTT port，见 [log.md](User/module/log/log.md) |
 | `User/module/console/` | 调试命令行 core + RTT port，见 [console.md](User/module/console/console.md) |
 | `User/module/scope/` | 上位机实时曲线 core + RTT 通道 1 port，见 [scope.md](User/module/scope/scope.md) |
@@ -49,14 +50,14 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 |---|---|---|---|---|
 | 1 | sensor | 1 ms | 读 AS5600、慢速模拟量（母线电压、温度），滤波后发布 | 空壳 |
 | 2 | safety | 5 ms | 慢速保护量检查，故障报给 alarm | 空壳 |
-| 3 | comm | 2 ms | USART3 收发、协议、遥测 | 空壳 |
+| 3 | comm | 2 ms | USART3 收发、协议、遥测；现在先跑 `focDebugRun()`（scope 队列出队、抓取上传） | 只有 scope 上传 |
 | 4 | alarm | 10 ms | 故障收集、消抖、锁存、处理动作 | 空壳 |
-| 5 | system | 10 ms | 系统状态；每 1 s 打一行心跳；注册系统命令和 `foc` 命令；更新 `gFocDebugScope` | 只有心跳、命令和 scope |
+| 5 | system | 10 ms | 系统状态；每 1 s 打一行心跳；注册系统命令和 `foc` 命令，启动 TIM6 快速中断 | 只有心跳和命令 |
 | 6 | background | 10 ms | 轮询 console，执行命令 | 已实现 |
 
 不放进任务的部分：
 
-- 20 kHz 电流环和相电流采样在 ADC 中断里跑（优先级 0 或 1），不在任务里。
+- 20 kHz 电流环和相电流采样在 ADC 中断里跑（优先级 0 或 1），不在任务里。现在由 TIM6 快速中断（`bspfasttick`，优先级 1）代替，跑 focdebug 的测试信号。
 - 硬件过流在 TIM1 刹车输入上直接关 PWM，safety 任务只做软件保护。
 
 周期和顺序在各任务 `.h` 的 `XXXTASK_PERIOD_MS` 和 `gMainTasks[]` 里改。用 console 的 `task` 命令可以查看每个任务的最长执行时间。
@@ -102,13 +103,18 @@ cmake --build --preset debug --target rtt     # JLinkRTTLogger 把 RTT 通道 0 
 |---|---|
 | `foc bench` | DWT 测 `sinf + cosf`、`focMathInvPark + focMathSvpwm` 的耗时，各跑 100 次（θ 扫一圈），打印最小值和平均值 |
 | `foc vec` | 9 组固定 (θ, ud, uq, Vdc) 经 `invPark + svpwm`，输入和占空比按 float 原始位（hex）打印；foclearn 的 `sim/check_board.py` 用它和 Python 版对比 |
-| `foc scope [on\|off]` | 开关 `gFocDebugScope` 发生器（默认开）：uq = 6 V、Vdc = 12 V 的电压矢量以 1 Hz 电频率旋转，每 10 ms 更新 θ 和三相占空比，并作为 scope 通道 `theta,da,db,dc` 发给上位机；打印上位机方向的丢帧数 |
+| `foc scope [on\|off]` | 开关 1 kHz 连续流（默认开）。快速中断每 50 µs 算一次 uq = 6 V、Vdc = 12 V、50 Hz 电频率的电压矢量和 RL 模型，每 20 拍取平均（θ 取最新值）作为 scope 通道 `u,i,theta,da,db,dc` 发出；不带参数时打印快速中断平均 / 最长耗时、丢帧数、队列溢出数、链路空闲字节 |
+| `foc step` | 布置一次 20 kHz 抓取（1024 点 × 6 通道，触发前 20%），触发时把 RL 模型的电压在 0 V 和 1 V 之间切换一次；抓满后由 comm 任务上传，上位机得到 τ = L/R ≈ 0.353 ms 的电流阶跃 |
+| `foc cap` | 打印抓取状态、编号、点数、上传次数、放弃次数和上次上传耗时 / 字节数 |
+| `foc flood [on\|off]` | 在主循环里尽量写满 scope 链路，测 RTT 吞吐上限；`off` 时打印发出的帧数和用时。测试期间连续流暂停，`off` 后恢复 |
 
 ### 看实时曲线
 
 推荐用上位机：`cd Upper && .venv/bin/python -m msupper`，选 J-Link 连接即可看到 `theta`、`da`、`db`、`dc` 四条曲线，控制台也能直接发命令，见 [Upper/README.md](../Upper/README.md)。
 
-也可以用 Ozone（基于内存采样，经 IP J-Link 约 480 Hz）：调试工程在仓库根目录的 [Ozone/](../Ozone/README.md)，打开 `Ozone/motorslim.jdebug`，开始调试会话后，Timeline 的 Data 面板显示 `gFocDebugScope.da` / `.db` / `.dc` 三条 1 Hz 马鞍波（`gFocDebugScope.count` 每 10 ms 加 1）。
+也可以用 Ozone（基于内存采样，经 IP J-Link 约 480 Hz）：调试工程在仓库根目录的 [Ozone/](../Ozone/README.md)，打开 `Ozone/motorslim.jdebug`，开始调试会话后，Timeline 的 Data 面板显示 `gFocDebugScope.da` / `.db` / `.dc`（`gFocDebugScope.count` 每 50 µs 加 1）。快速中断里的矢量是 50 Hz，480 Hz 采样每个周期不到 10 个点，看波形用上位机，Ozone 只适合看慢变量。
+
+抓取（`foc step`）和链路吞吐的命令行测试见 [Upper/README.md](../Upper/README.md) 的 `msupper.bench`。
 
 ## 5. 厂商代码版本
 

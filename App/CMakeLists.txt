@@ -77,6 +77,7 @@ set(USER_SOURCES
     ${USER_DIR}/app/system/systemtask.c
     ${USER_DIR}/app/system/sysdebug.c
     ${USER_DIR}/bsp/bspclock.c
+    ${USER_DIR}/bsp/bspfasttick.c
     ${USER_DIR}/bsp/bsptick.c
     ${USER_DIR}/module/console/console.c
     ${USER_DIR}/module/console/portconsole.c

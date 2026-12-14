@@ -1,8 +1,9 @@
 /************************************************************************************
 * @file     : focdebug.c
-* @brief    : focmath console commands and Ozone scope variable.
-* @details  : See focdebug.h. The scope generator runs from the system task; the
-*             console handlers run in the background task. Main-loop context only.
+* @brief    : focmath console commands and the host data-path test signal.
+* @details  : See focdebug.h. focDebugFastTick() runs in the TIM6 interrupt
+*             (priority 1) and never touches RTT; the console handlers and
+*             focDebugRun() run in the main loop.
 * @author   : Stellan
 * @date     : 2026-12-11
 * @version  :
@@ -15,6 +16,7 @@
 
 #include "stm32g4xx.h"
 
+#include "bspfasttick.h"
 #include "bsptick.h"
 #include "console.h"
 #include "focmath.h"
@@ -24,7 +26,31 @@
 static const char *const gFocDebugTag = "foc";
 
 stFocDebugScope gFocDebugScope = {0U, 0.0f, 0.5f, 0.5f, 0.5f};
-static uint8_t gFocDebugScopeOn = 1U;
+
+static const float gFocDebugCaptureScales[FOCDEBUG_SCOPE_CHANNELS] = {
+    FOCDEBUG_SCALE_U, FOCDEBUG_SCALE_I, FOCDEBUG_SCALE_THETA,
+    FOCDEBUG_SCALE_DUTY, FOCDEBUG_SCALE_DUTY, FOCDEBUG_SCALE_DUTY,
+};
+
+/* Set in the main loop, read by the fast loop */
+static volatile uint8_t gFocDebugStreamOn = 1U;
+static volatile uint8_t gFocDebugStepRequest = 0U;
+static uint8_t gFocDebugFloodOn = 0U;
+static uint32_t gFocDebugFloodFrames = 0U;
+static uint32_t gFocDebugFloodStartMs = 0U;
+static uint32_t gFocDebugLastUploads = 0U;
+
+/* Fast-loop state: fast loop only, after focDebugInit() */
+static float gFocDebugThetaStep = 0.0f;     /* rad per fast period */
+static float gFocDebugRlAlpha = 0.0f;       /* exact (ZOH) discretisation of the RL pole */
+static float gFocDebugU = 0.0f;             /* applied step voltage (V) */
+static float gFocDebugI = 0.0f;             /* RL current (A) */
+static float gFocDebugSum[FOCDEBUG_SCOPE_CHANNELS];
+static uint32_t gFocDebugSumCount = 0U;
+/* Fast-loop timing, read by "foc scope" */
+static volatile uint32_t gFocDebugFastCycMax = 0U;
+static volatile uint32_t gFocDebugFastCycSum = 0U;
+static volatile uint32_t gFocDebugFastRuns = 0U;
 
 /* Volatile so that the compiler can neither fold the bench input nor drop its result */
 static volatile float gFocDebugBenchStep = FOCDEBUG_TWO_PI / (float)FOCDEBUG_BENCH_RUNS;
@@ -208,7 +234,162 @@ static int8_t focDebugVec(void) {
 }
 
 /**
-* @brief  : "foc bench | vec | scope [on|off]".
+* @brief  : Fast loop body, once per TIM6 period (50 us).
+* @param  : None
+* @return : None
+* @note   : TIM6 interrupt, priority 1. The order follows a real current loop:
+*             measure i, apply the new u, then let the plant evolve.
+**/
+static void focDebugFastTick(void) {
+    uint32_t lStart = bspTickGetCycles();
+    stFocMathAlphaBeta lAlphaBeta;
+    stFocMathAbc lDuty;
+    float lValues[FOCDEBUG_SCOPE_CHANNELS];
+    float lTheta;
+    uint32_t lChannel;
+    uint32_t lCycles;
+
+    lTheta = gFocDebugScope.theta + gFocDebugThetaStep;
+    if (lTheta >= FOCDEBUG_TWO_PI) {
+        lTheta -= FOCDEBUG_TWO_PI;
+    }
+    (void)focMathInvPark(FOCDEBUG_SCOPE_UD_V, FOCDEBUG_SCOPE_UQ_V, lTheta, &lAlphaBeta);
+    (void)focMathSvpwm(lAlphaBeta.alpha, lAlphaBeta.beta, FOCDEBUG_SCOPE_VDC_V, &lDuty);
+    gFocDebugScope.theta = lTheta;
+    gFocDebugScope.da = lDuty.a;
+    gFocDebugScope.db = lDuty.b;
+    gFocDebugScope.dc = lDuty.c;
+    gFocDebugScope.count++;
+
+    lValues[FOCDEBUG_CH_I] = gFocDebugI;
+    if ((gFocDebugStepRequest != 0U) && (scopeCaptureIsReady() != 0U)) {
+        gFocDebugU = (gFocDebugU > 0.0f) ? 0.0f : FOCDEBUG_STEP_V;
+        (void)scopeCaptureTrigger();
+        gFocDebugStepRequest = 0U;
+    }
+    lValues[FOCDEBUG_CH_U] = gFocDebugU;
+    lValues[FOCDEBUG_CH_THETA] = lTheta;
+    lValues[FOCDEBUG_CH_DA] = lDuty.a;
+    lValues[FOCDEBUG_CH_DB] = lDuty.b;
+    lValues[FOCDEBUG_CH_DC] = lDuty.c;
+    gFocDebugI += gFocDebugRlAlpha * ((gFocDebugU / FOCDEBUG_RL_R_OHM) - gFocDebugI);
+
+    scopeCaptureSample(lValues);
+
+    for (lChannel = 0U; lChannel < FOCDEBUG_SCOPE_CHANNELS; lChannel++) {
+        gFocDebugSum[lChannel] += lValues[lChannel];
+    }
+    gFocDebugSumCount++;
+    if (gFocDebugSumCount >= FOCDEBUG_STREAM_DECIMATION) {
+        for (lChannel = 0U; lChannel < FOCDEBUG_SCOPE_CHANNELS; lChannel++) {
+            lValues[lChannel] = gFocDebugSum[lChannel] / (float)FOCDEBUG_STREAM_DECIMATION;
+            gFocDebugSum[lChannel] = 0.0f;
+        }
+        /* An angle cannot be averaged across its 2pi wrap: send the latest one */
+        lValues[FOCDEBUG_CH_THETA] = lTheta;
+        gFocDebugSumCount = 0U;
+        if (gFocDebugStreamOn != 0U) {
+            (void)scopeQueuePush(lValues);
+        }
+    }
+
+    lCycles = (uint32_t)(bspTickGetCycles() - lStart);
+    gFocDebugFastCycSum += lCycles;
+    gFocDebugFastRuns++;
+    if (lCycles > gFocDebugFastCycMax) {
+        gFocDebugFastCycMax = lCycles;
+    }
+}
+
+/**
+* @brief  : Print a cycle count as microseconds with two decimals.
+* @param  : cycles Core cycles.
+* @param  : whole  Whole microseconds.
+* @param  : frac   Hundredths of a microsecond.
+* @return : None
+**/
+static void focDebugCyclesToUs(uint32_t cycles, uint32_t *whole, uint32_t *frac) {
+    uint32_t lCyclesPerUs = SystemCoreClock / FOCDEBUG_HZ_PER_MHZ;
+    uint32_t lHundredths = (lCyclesPerUs != 0U) ? ((cycles * FOCDEBUG_US_FRAC_SCALE) / lCyclesPerUs) : 0U;
+
+    *whole = lHundredths / FOCDEBUG_US_FRAC_SCALE;
+    *frac = lHundredths % FOCDEBUG_US_FRAC_SCALE;
+}
+
+/**
+* @brief  : "foc scope": stream state, link counters and fast-loop load.
+* @param  : None
+* @return : CONSOLE_STATUS_OK
+**/
+static int8_t focDebugScopeStatus(void) {
+    uint32_t lRuns;
+    uint32_t lSum;
+    uint32_t lMax;
+    uint32_t lAvgUs;
+    uint32_t lAvgFrac;
+    uint32_t lMaxUs;
+    uint32_t lMaxFrac;
+
+    /* Snapshot and restart the fast-loop statistics together */
+    __disable_irq();
+    lRuns = gFocDebugFastRuns;
+    lSum = gFocDebugFastCycSum;
+    lMax = gFocDebugFastCycMax;
+    gFocDebugFastRuns = 0U;
+    gFocDebugFastCycSum = 0U;
+    gFocDebugFastCycMax = 0U;
+    __enable_irq();
+
+    focDebugCyclesToUs((lRuns != 0U) ? (lSum / lRuns) : 0U, &lAvgUs, &lAvgFrac);
+    focDebugCyclesToUs(lMax, &lMaxUs, &lMaxFrac);
+    LOG_I(gFocDebugTag, "scope %s, %lu Hz fast loop avg %lu.%02lu us max %lu.%02lu us over %lu runs",
+          (gFocDebugStreamOn != 0U) ? "on" : "off", (uint32_t)FOCDEBUG_FAST_RATE_HZ,
+          lAvgUs, lAvgFrac, lMaxUs, lMaxFrac, lRuns);
+    LOG_I(gFocDebugTag, "frames dropped %lu, queue overflow %lu, link free %lu byte",
+          scopeGetDropCount(), scopeGetQueueOverflowCount(), scopeGetFreeBytes());
+    return CONSOLE_STATUS_OK;
+}
+
+/**
+* @brief  : "foc step": arm a capture and toggle the RL voltage once it is filled.
+* @param  : None
+* @return : CONSOLE_STATUS_OK, or CONSOLE_STATUS_ERROR if a capture is still running.
+**/
+static int8_t focDebugStep(void) {
+    stScopeCaptureInfo lInfo;
+    uint16_t lPre;
+    int8_t lRet;
+
+    scopeCaptureGetInfo(&lInfo);
+    lPre = (uint16_t)(((uint32_t)lInfo.samples * FOCDEBUG_CAPTURE_PRE_PERCENT) / FOCDEBUG_PERCENT);
+    lRet = scopeCaptureArm(lPre);
+    if (lRet != SCOPE_OK) {
+        LOG_W(gFocDebugTag, "step refused: capture busy or not ready (%d)", lRet);
+        return CONSOLE_STATUS_ERROR;
+    }
+    gFocDebugStepRequest = 1U;
+    LOG_I(gFocDebugTag, "step: capture %u armed, %u samples, step at %u, u -> %s V",
+          lInfo.id + 1U, lInfo.samples, lPre, (gFocDebugU > 0.0f) ? "0" : "1");
+    return CONSOLE_STATUS_OK;
+}
+
+/**
+* @brief  : "foc cap": capture counters.
+* @param  : None
+* @return : CONSOLE_STATUS_OK
+**/
+static int8_t focDebugCapStatus(void) {
+    stScopeCaptureInfo lInfo;
+
+    scopeCaptureGetInfo(&lInfo);
+    LOG_I(gFocDebugTag, "cap: state %d, id %u, %u samples x %lu ch, uploads %lu, aborts %lu, last %lu ms %lu byte",
+          (int)scopeCaptureGetState(), lInfo.id, lInfo.samples, (uint32_t)FOCDEBUG_SCOPE_CHANNELS,
+          lInfo.uploads, lInfo.aborts, lInfo.lastUploadMs, lInfo.lastUploadBytes);
+    return CONSOLE_STATUS_OK;
+}
+
+/**
+* @brief  : "foc bench | vec | scope [on|off] | flood on|off | step | cap".
 * @param  : arguments Sub-command.
 * @return : Sub-command status, CONSOLE_STATUS_INVALID_ARGUMENT for anything else.
 **/
@@ -219,34 +400,70 @@ static int8_t focDebugConsoleFoc(const char *arguments) {
     if (strcmp(arguments, "vec") == 0) {
         return focDebugVec();
     }
+    if (strcmp(arguments, "step") == 0) {
+        return focDebugStep();
+    }
+    if (strcmp(arguments, "cap") == 0) {
+        return focDebugCapStatus();
+    }
+    if ((strcmp(arguments, "flood on") == 0) || (strcmp(arguments, "flood off") == 0)) {
+        if (gFocDebugFloodOn != 0U) {
+            LOG_I(gFocDebugTag, "flood: %lu frames of %lu byte in %lu ms", gFocDebugFloodFrames,
+                  (uint32_t)(SCOPE_HEADER_BYTES + SCOPE_SEQ_BYTES + (FOCDEBUG_SCOPE_CHANNELS * SCOPE_VALUE_BYTES) +
+                             SCOPE_CRC_BYTES),
+                  (uint32_t)(bspTickGetMs() - gFocDebugFloodStartMs));
+        }
+        gFocDebugFloodOn = (strcmp(arguments, "flood on") == 0) ? 1U : 0U;
+        gFocDebugStreamOn = (gFocDebugFloodOn != 0U) ? 0U : 1U;
+        gFocDebugFloodFrames = 0U;
+        gFocDebugFloodStartMs = bspTickGetMs();
+        LOG_I(gFocDebugTag, "flood %s, stream %s", (gFocDebugFloodOn != 0U) ? "on" : "off",
+              (gFocDebugStreamOn != 0U) ? "on" : "off");
+        return CONSOLE_STATUS_OK;
+    }
     if (strcmp(arguments, "scope on") == 0) {
-        gFocDebugScopeOn = 1U;
+        gFocDebugStreamOn = 1U;
     } else if (strcmp(arguments, "scope off") == 0) {
-        gFocDebugScopeOn = 0U;
+        gFocDebugStreamOn = 0U;
     } else if (strcmp(arguments, "scope") != 0) {
         return CONSOLE_STATUS_INVALID_ARGUMENT;
     }
-    LOG_I(gFocDebugTag, "scope %s, count %lu, host frames dropped %lu", (gFocDebugScopeOn != 0U) ? "on" : "off",
-          gFocDebugScope.count, scopeGetDropCount());
-    return CONSOLE_STATUS_OK;
+    return focDebugScopeStatus();
 }
 
 static const stConsoleCommand gFocDebugConsoleCommand = {
-    "foc", "FOC math: 'foc bench' timing, 'foc vec' test vectors, 'foc scope [on|off]'", focDebugConsoleFoc
+    "foc", "FOC debug: bench | vec | scope [on|off] | flood on|off | step | cap", focDebugConsoleFoc
 };
 
 /**
-* @brief  : Set up the host scope channels and register the foc console command.
-* @param  : scopePeriodMs Period of focDebugScopeRun() calls (ms).
-* @return : FOCDEBUG_OK, or the scope / console status on failure.
+* @brief  : Configure stream and capture, start the fast loop, register "foc".
+* @param  : None
+* @return : FOCDEBUG_OK, or the scope / timer / console status on failure.
 * @note   : Main-loop context, once at boot, after scopeInit().
 **/
-int8_t focDebugInit(uint32_t scopePeriodMs) {
-    int8_t lRet = scopeConfig(FOCDEBUG_SCOPE_NAMES, (uint8_t)FOCDEBUG_SCOPE_CHANNELS, scopePeriodMs * FOCDEBUG_US_PER_MS);
+int8_t focDebugInit(void) {
+    float lPeriodS;
+    uint32_t lPeriodUs;
+    int8_t lRet;
 
+    lRet = bspFastTickInit(FOCDEBUG_FAST_RATE_HZ, focDebugFastTick);
+    if (lRet != BSPFASTTICK_OK) {
+        return lRet;
+    }
+    lPeriodUs = bspFastTickGetPeriodNs() / FOCDEBUG_NS_PER_US;
+    lPeriodS = (float)bspFastTickGetPeriodNs() / FOCDEBUG_NS_PER_S;
+    gFocDebugThetaStep = FOCDEBUG_TWO_PI * FOCDEBUG_SCOPE_FREQ_HZ * lPeriodS;
+    gFocDebugRlAlpha = 1.0f - expf(-(lPeriodS * FOCDEBUG_RL_R_OHM) / FOCDEBUG_RL_L_H);
+
+    lRet = scopeConfig(FOCDEBUG_SCOPE_NAMES, (uint8_t)FOCDEBUG_SCOPE_CHANNELS, lPeriodUs * FOCDEBUG_STREAM_DECIMATION);
     if (lRet != SCOPE_OK) {
         return lRet;
     }
+    lRet = scopeCaptureConfig(FOCDEBUG_SCOPE_NAMES, (uint8_t)FOCDEBUG_SCOPE_CHANNELS, lPeriodUs, gFocDebugCaptureScales);
+    if (lRet != SCOPE_OK) {
+        return lRet;
+    }
+    bspFastTickStart();
 #if CONSOLE_ENABLE
     return consoleRegisterCommand(&gFocDebugConsoleCommand);
 #else
@@ -255,39 +472,34 @@ int8_t focDebugInit(uint32_t scopePeriodMs) {
 }
 
 /**
-* @brief  : Advance the scope voltage vector, recompute its duties and stream them.
-* @param  : periodMs Time since the previous call (ms).
+* @brief  : Send queued samples, upload captures, fill the link in flood mode.
+* @param  : nowMs Current time (ms).
 * @return : None
-* @note   : Main-loop context. Does nothing while the scope is off.
+* @note   : Main-loop context, every few ms (comm task).
 **/
-void focDebugScopeRun(uint32_t periodMs) {
-    stFocMathAlphaBeta lAlphaBeta;
-    stFocMathAbc lDuty;
-    float lValues[FOCDEBUG_SCOPE_CHANNELS];
-    float lTheta;
+void focDebugRun(uint32_t nowMs) {
+    stScopeCaptureInfo lInfo;
+    float lValues[FOCDEBUG_SCOPE_CHANNELS] = {0.0f};
+    uint32_t lFrameBytes = SCOPE_HEADER_BYTES + SCOPE_SEQ_BYTES + (FOCDEBUG_SCOPE_CHANNELS * SCOPE_VALUE_BYTES) +
+                           SCOPE_CRC_BYTES;
 
-    if (gFocDebugScopeOn == 0U) {
-        return;
+    scopeRun(nowMs);
+
+    if (gFocDebugFloodOn != 0U) {
+        lValues[FOCDEBUG_CH_U] = (float)(nowMs - gFocDebugFloodStartMs);
+        while (scopeGetFreeBytes() >= lFrameBytes) {
+            if (scopeSend(lValues, (uint8_t)FOCDEBUG_SCOPE_CHANNELS) != SCOPE_OK) {
+                break;
+            }
+            gFocDebugFloodFrames++;
+        }
     }
-    lTheta = gFocDebugScope.theta + (FOCDEBUG_TWO_PI * FOCDEBUG_SCOPE_FREQ_HZ * (float)periodMs) / FOCDEBUG_MS_PER_S;
-    if (lTheta >= FOCDEBUG_TWO_PI) {
-        lTheta -= FOCDEBUG_TWO_PI;
+
+    scopeCaptureGetInfo(&lInfo);
+    if (lInfo.uploads != gFocDebugLastUploads) {
+        gFocDebugLastUploads = lInfo.uploads;
+        LOG_I(gFocDebugTag, "cap %u uploaded: %lu ms, %lu byte", lInfo.id, lInfo.lastUploadMs, lInfo.lastUploadBytes);
     }
-    (void)focMathInvPark(FOCDEBUG_SCOPE_UD_V, FOCDEBUG_SCOPE_UQ_V, lTheta, &lAlphaBeta);
-    (void)focMathSvpwm(lAlphaBeta.alpha, lAlphaBeta.beta, FOCDEBUG_SCOPE_VDC_V, &lDuty);
-
-    gFocDebugScope.theta = lTheta;
-    gFocDebugScope.da = lDuty.a;
-    gFocDebugScope.db = lDuty.b;
-    gFocDebugScope.dc = lDuty.c;
-    gFocDebugScope.count++;
-
-    lValues[0] = lTheta;
-    lValues[1] = lDuty.a;
-    lValues[2] = lDuty.b;
-    lValues[3] = lDuty.c;
-    /* A dropped frame is counted by the scope module and shows up as a seq gap on the host */
-    (void)scopeSend(lValues, (uint8_t)FOCDEBUG_SCOPE_CHANNELS);
 }
 
 /**************************End of file********************************/

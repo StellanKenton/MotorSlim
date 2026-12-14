@@ -30,6 +30,7 @@ extern "C" {
 
 int8_t portScopeInit(void);
 int8_t portScopeWrite(const uint8_t *data, uint32_t len);
+uint32_t portScopeGetFree(void);
 
 #ifdef __cplusplus
 }

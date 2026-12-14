@@ -22,7 +22,8 @@ static const char *const gSystemTaskTag = "system";
 static uint32_t gSystemTaskLastBeatMs = 0U;
 
 /**
-* @brief  : Register the system and foc console commands and start the heartbeat timer.
+* @brief  : Register the system and foc console commands, start the foc test signal
+*             and the heartbeat timer.
 * @param  : None
 * @return : SYSTEMTASK_OK on success, the system console status on failure.
 * @note   : Main-loop context, once at boot. A foc debug failure is logged and
@@ -38,7 +39,7 @@ int8_t systemTaskInit(void) {
         return lRet;
     }
 #endif
-    lRet = focDebugInit(SYSTEMTASK_PERIOD_MS);
+    lRet = focDebugInit();
     if (lRet != FOCDEBUG_OK) {
         LOG_E(gSystemTaskTag, "foc debug init failed (%d)", lRet);
     }
@@ -53,8 +54,6 @@ int8_t systemTaskInit(void) {
 **/
 void systemTaskRun(void) {
     uint32_t lNow = bspTickGetMs();
-
-    focDebugScopeRun(SYSTEMTASK_PERIOD_MS);
 
     if ((uint32_t)(lNow - gSystemTaskLastBeatMs) >= SYSTEMTASK_HEARTBEAT_PERIOD_MS) {
         gSystemTaskLastBeatMs = lNow;

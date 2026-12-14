@@ -47,4 +47,14 @@ int8_t portScopeWrite(const uint8_t *data, uint32_t len) {
     return PORTSCOPE_OK;
 }
 
+/**
+* @brief  : Bytes that can be written right now without dropping.
+* @param  : None
+* @return : Free space of the RTT up buffer.
+* @note   : Same context as portScopeWrite(); the host only ever adds space.
+**/
+uint32_t portScopeGetFree(void) {
+    return SEGGER_RTT_GetAvailWriteSpace(PORTSCOPE_RTT_CHANNEL);
+}
+
 /**************************End of file********************************/

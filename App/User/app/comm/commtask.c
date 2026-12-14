@@ -1,14 +1,18 @@
 /************************************************************************************
 * @file     : commtask.c
 * @brief    : Upper-computer link.
-* @details  : Receives and parses frames from USART3, runs the requested actions and
-*             sends replies and periodic telemetry.
+* @details  : Drives the host scope data path (focDebugRun: 1 kHz stream and
+*             capture upload over RTT). Later: receives and parses frames from
+*             USART3, runs the requested actions and sends replies and telemetry.
 * @author   : Stellan
 * @date     : 2026-12-11
 * @version  :
 * @copyright: Copyright (c) 2026 ResMed. All rights reserved.
 ***********************************************************************************/
 #include "commtask.h"
+
+#include "bsptick.h"
+#include "focdebug.h"
 
 /**
 * @brief  : Prepare the comm task before it is registered.
@@ -27,6 +31,8 @@ int8_t commTaskInit(void) {
 * @note   : Main-loop context only; must return quickly and never block.
 **/
 void commTaskRun(void) {
+    /* Host scope: 1 kHz stream and capture upload over RTT */
+    focDebugRun(bspTickGetMs());
     /* Not implemented yet: USART3 driver, frame parser, telemetry. */
 }
 
