@@ -16,18 +16,19 @@
 #include "console.h"
 #include "focdebug.h"
 #include "log.h"
+#include "motordebug.h"
 #include "sysdebug.h"
 
 static const char *const gSystemTaskTag = "system";
 static uint32_t gSystemTaskLastBeatMs = 0U;
 
 /**
-* @brief  : Register the system and foc console commands, start the foc test signal
-*             and the heartbeat timer.
+* @brief  : Register the system, foc and motor console commands, start the foc
+*             test signal, the PWM (outputs off) and the heartbeat timer.
 * @param  : None
 * @return : SYSTEMTASK_OK on success, the system console status on failure.
-* @note   : Main-loop context, once at boot. A foc debug failure is logged and
-*             does not stop the system task.
+* @note   : Main-loop context, once at boot. A foc or motor debug failure is
+*             logged and does not stop the system task.
 **/
 int8_t systemTaskInit(void) {
     int8_t lRet;
@@ -42,6 +43,10 @@ int8_t systemTaskInit(void) {
     lRet = focDebugInit();
     if (lRet != FOCDEBUG_OK) {
         LOG_E(gSystemTaskTag, "foc debug init failed (%d)", lRet);
+    }
+    lRet = motorDebugInit();
+    if (lRet != MOTORDEBUG_OK) {
+        LOG_E(gSystemTaskTag, "motor debug init failed (%d), PWM not started", lRet);
     }
     return SYSTEMTASK_OK;
 }

@@ -10,6 +10,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | 驱动库 | 只用 STM32CubeG4 LL（G4 没有标准库），从零搭，不用 CubeMX |
 | 构建 | CMake + Ninja + arm-none-eabi-gcc |
 | 时钟 / 频率 | SYSCLK 170 MHz（range 1 boost）；PWM 20 kHz 中心对齐，电流环 20 kHz（待实现） |
+| PWM（TIM1） | ARR 4250 中心对齐模式 1；CHx / CHxN 高有效；死区 DTG 50 = 294 ns（按不假设驱动死区叠加的保守模型取，示波器实测后再调小）；MOE = 0 时六路输出都为低（OSSI = 1）；调试器暂停内核时 TIM1 冻结、输出关闭。见 `bsppwm.*` |
 | 位置传感器 | AS5600（I2C1，待实现） |
 | 日志 | `LOG_*` → SEGGER RTT 通道 0 |
 | 调试命令行 | console，RTT 下行通道 0 输入，回复走 `LOG_*`，见 [console.md](User/module/console/console.md) |
@@ -34,8 +35,8 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | `User/app/alarm/` | `alarmtask.*` 故障收集、消抖、锁存、处理动作 |
 | `User/app/system/` | `systemtask.*` 系统状态与心跳；`sysdebug.*` 系统 console 命令 |
 | `User/app/background/` | `backgroundtask.*` 最低优先级杂务：轮询 console |
-| `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比、scope 测试）；TIM6 20 kHz 快速中断里跑 50 Hz 开环电压矢量和一相 RL 模型（2.55 Ω、0.9 mH），产生 scope 连续流、抓取数据和 Ozone 观察变量 `gFocDebugScope` |
-| `User/bsp/` | 板级：`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数，`bspfasttick.*` TIM6 快速周期中断（默认 20 kHz，优先级 1，回调里不能调 RTT） |
+| `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`motordebug.*` console 命令 `motor`：S1 板级调试（现在只有 PWM 开关和固定占空比）。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比、scope 测试）；TIM6 20 kHz 快速中断里跑 50 Hz 开环电压矢量和一相 RL 模型（2.55 Ω、0.9 mH），产生 scope 连续流、抓取数据和 Ozone 观察变量 `gFocDebugScope` |
+| `User/bsp/` | 板级：`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数，`bspfasttick.*` TIM6 快速周期中断（默认 20 kHz，优先级 1，回调里不能调 RTT），`bsppwm.*` TIM1 三相互补 PWM（启动时输出关闭） |
 | `User/module/log/` | 日志 core + RTT port，见 [log.md](User/module/log/log.md) |
 | `User/module/console/` | 调试命令行 core + RTT port，见 [console.md](User/module/console/console.md) |
 | `User/module/scope/` | 上位机实时曲线 core + RTT 通道 1 port，见 [scope.md](User/module/scope/scope.md) |
@@ -107,6 +108,15 @@ cmake --build --preset debug --target rtt     # JLinkRTTLogger 把 RTT 通道 0 
 | `foc step` | 布置一次 20 kHz 抓取（1024 点 × 6 通道，触发前 20%），触发时把 RL 模型的电压在 0 V 和 1 V 之间切换一次；抓满后由 comm 任务上传，上位机得到 τ = L/R ≈ 0.353 ms 的电流阶跃 |
 | `foc cap` | 打印抓取状态、编号、点数、上传次数、放弃次数和上次上传耗时 / 字节数 |
 | `foc flood [on\|off]` | 在主循环里尽量写满 scope 链路，测 RTT 吞吐上限；`off` 时打印发出的帧数和用时。测试期间连续流暂停，`off` 后恢复 |
+
+`motor` 命令（S1 第 ② 步：不接电机、不接母线，示波器看 HIN1–3 / LIN1–3）：
+
+| 命令 | 作用 |
+|---|---|
+| `motor` | 打印 PWM 频率、ARR、DTG（死区 ns）、MOE 状态和当前占空比 |
+| `motor pwm on` | 占空比设为 U 50 %、V 25 %、W 75 %，置 MOE，打一行提醒不接电机和母线 |
+| `motor pwm off` | 清 MOE，六路输出回到低电平 |
+| `motor pwm <a> <b> <c>` | 设三相占空比（整数百分比 0–100），不改 MOE |
 
 ### 看实时曲线
 

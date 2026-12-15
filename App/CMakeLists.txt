@@ -72,12 +72,14 @@ set(USER_SOURCES
     ${USER_DIR}/app/comm/commtask.c
     ${USER_DIR}/app/motorlib/focdebug.c
     ${USER_DIR}/app/motorlib/focmath.c
+    ${USER_DIR}/app/motorlib/motordebug.c
     ${USER_DIR}/app/safety/safetytask.c
     ${USER_DIR}/app/sensor/sensortask.c
     ${USER_DIR}/app/system/systemtask.c
     ${USER_DIR}/app/system/sysdebug.c
     ${USER_DIR}/bsp/bspclock.c
     ${USER_DIR}/bsp/bspfasttick.c
+    ${USER_DIR}/bsp/bsppwm.c
     ${USER_DIR}/bsp/bsptick.c
     ${USER_DIR}/module/console/console.c
     ${USER_DIR}/module/console/portconsole.c
