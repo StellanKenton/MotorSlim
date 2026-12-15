@@ -7,6 +7,77 @@
         { "name": "Shared", "path": "Shared" }
     ],
     "settings": {
-        "git.openRepositoryInParentFolders": "always"
+        "git.openRepositoryInParentFolders": "always",
+        "commands.workspaceCommands": {
+            "MotorSlim Build": {
+                "command": "workbench.action.tasks.runTask",
+                "args": "App: Build",
+                "icon": "tools",
+                "statusBar": { "alignment": "left", "text": " Build", "name": "MotorSlim Build", "priority": 420, "tooltip": "cmake --build --preset debug (App)" }
+            },
+            "MotorSlim Flash": {
+                "command": "workbench.action.tasks.runTask",
+                "args": "App: Flash",
+                "icon": "plug",
+                "statusBar": { "alignment": "left", "text": " Flash", "name": "MotorSlim Flash", "priority": 419, "tooltip": "Build, then flash through J-Link and run" }
+            },
+            "MotorSlim Reset": {
+                "command": "workbench.action.tasks.runTask",
+                "args": "App: Reset",
+                "icon": "debug-restart",
+                "statusBar": { "alignment": "left", "text": " Reset", "name": "MotorSlim Reset", "priority": 418, "tooltip": "Reset and run the target through J-Link" }
+            },
+            "MotorSlim RTT": {
+                "command": "workbench.action.tasks.runTask",
+                "args": "App: RTT",
+                "icon": "terminal",
+                "statusBar": { "alignment": "left", "text": " RTT", "name": "MotorSlim RTT", "priority": 417, "tooltip": "Interactive RTT console: log output, typed lines go to the console. Ctrl+C to close" }
+            }
+        }
+    },
+    "tasks": {
+        "version": "2.0.0",
+        "tasks": [
+            {
+                "label": "App: Build",
+                "type": "shell",
+                "command": "cmake",
+                "args": ["--build", "--preset", "debug"],
+                "options": { "cwd": "${workspaceFolder:App}" },
+                "problemMatcher": { "base": "$gcc", "fileLocation": "absolute" },
+                "group": { "kind": "build", "isDefault": true },
+                "presentation": { "reveal": "always", "panel": "shared", "clear": true, "showReuseMessage": false }
+            },
+            {
+                "label": "App: Flash",
+                "type": "shell",
+                "command": "cmake",
+                "args": ["--build", "--preset", "debug", "--target", "flash"],
+                "options": { "cwd": "${workspaceFolder:App}" },
+                "problemMatcher": { "base": "$gcc", "fileLocation": "absolute" },
+                "presentation": { "reveal": "always", "panel": "shared", "clear": true, "showReuseMessage": false }
+            },
+            {
+                "label": "App: Reset",
+                "type": "shell",
+                "command": "cmake",
+                "args": ["--build", "--preset", "debug", "--target", "reset"],
+                "options": { "cwd": "${workspaceFolder:App}" },
+                "problemMatcher": [],
+                "presentation": { "reveal": "always", "panel": "shared", "clear": true, "showReuseMessage": false }
+            },
+            {
+                "label": "App: RTT",
+                "type": "shell",
+                "command": "cmake",
+                "args": ["--build", "--preset", "debug", "--target", "console"],
+                "options": { "cwd": "${workspaceFolder:App}" },
+                "problemMatcher": [],
+                "presentation": { "reveal": "always", "focus": true, "panel": "dedicated", "clear": true, "showReuseMessage": false }
+            }
+        ]
+    },
+    "extensions": {
+        "recommendations": ["usernamehw.commands", "ms-vscode.cmake-tools"]
     }
 }

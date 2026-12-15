@@ -11,6 +11,11 @@ set(CMAKE_C_EXTENSIONS OFF)
 # ---------------------------------------------------------------------------
 set(APP_JLINK_DEVICE STM32G431CB)
 set(APP_JLINK_SPEED 4000)
+# J-Link Remote Server reached through the SSH tunnel (same as Ozone and Upper);
+# configure with -DAPP_JLINK_IP= for a probe on local USB
+set(APP_JLINK_IP "127.0.0.1:19020" CACHE STRING "J-Link remote server host:port, empty = USB")
+# RTT telnet port of the console target, away from the default 19021 other tools use
+set(APP_JLINK_RTT_PORT 19031)
 set(APP_LINKER_SCRIPT ${CMAKE_SOURCE_DIR}/stm32g431cb.ld)
 
 set(APP_MCU_FLAGS -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard)
@@ -131,9 +136,15 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
 )
 
 # ---------------------------------------------------------------------------
-# J-Link: flash and RTT
+# J-Link: flash, reset, RTT log and RTT console
 # ---------------------------------------------------------------------------
 set(APP_JLINK_ARGS -device ${APP_JLINK_DEVICE} -if SWD -speed ${APP_JLINK_SPEED})
+set(APP_JLINK_HOST_ARGS)
+if(APP_JLINK_IP)
+    set(APP_JLINK_HOST_ARGS -IP ${APP_JLINK_IP})
+endif()
+list(PREPEND APP_JLINK_ARGS ${APP_JLINK_HOST_ARGS})
+list(JOIN APP_JLINK_ARGS " " APP_JLINK_ARGS_TEXT)
 
 file(WRITE ${CMAKE_BINARY_DIR}/flash.jlink
     "r\nh\nloadfile ${CMAKE_BINARY_DIR}/${PROJECT_NAME}.hex\nr\ng\nexit\n")
@@ -145,8 +156,31 @@ add_custom_target(flash
     USES_TERMINAL
 )
 
+file(WRITE ${CMAKE_BINARY_DIR}/reset.jlink "r\ng\nexit\n")
+
+add_custom_target(reset
+    COMMAND JLinkExe ${APP_JLINK_ARGS} -autoconnect 1 -NoGui 1 -ExitOnError 1
+            -CommandFile ${CMAKE_BINARY_DIR}/reset.jlink
+    USES_TERMINAL
+)
+
 add_custom_target(rtt
-    COMMAND JLinkRTTLogger -Device ${APP_JLINK_DEVICE} -If SWD -Speed ${APP_JLINK_SPEED}
+    COMMAND JLinkRTTLogger ${APP_JLINK_HOST_ARGS} -Device ${APP_JLINK_DEVICE} -If SWD -Speed ${APP_JLINK_SPEED}
             -RTTChannel 0 /dev/stdout
     USES_TERMINAL
+)
+
+# Interactive RTT console: JLinkExe holds the connection (its RTT telnet server
+# is on localhost:APP_JLINK_RTT_PORT) while JLinkRTTClient shows channel 0 and sends typed
+# lines to the console. "connect" is needed: a command file connects lazily.
+# Only one reader makes sense (reading RTT consumes the data), so a new console
+# first closes any console still running on APP_JLINK_RTT_PORT. The client starts
+# only after JLinkExe has found the RTT control block (up to 10 s): input typed
+# before that is lost.
+file(WRITE ${CMAKE_BINARY_DIR}/hold.jlink "connect\nsleep 86400000\nexit\n")
+
+add_custom_target(console
+    COMMAND sh -c "pkill -f '^JLinkRTTClient -RTTTelnetPort ${APP_JLINK_RTT_PORT}' && echo 'closed the previous console'; pkill -f '^JLinkExe .*-RTTTelnetPort ${APP_JLINK_RTT_PORT} ' ; sleep 1; JLinkExe ${APP_JLINK_ARGS_TEXT} -autoconnect 1 -NoGui 1 -RTTTelnetPort ${APP_JLINK_RTT_PORT} -CommandFile ${CMAKE_BINARY_DIR}/hold.jlink > ${CMAKE_BINARY_DIR}/console-jlink.log 2>&1 & lPid=$!; trap 'kill $lPid 2>/dev/null' EXIT INT TERM; lWait=0; until grep -q 'Started data handling' ${CMAKE_BINARY_DIR}/console-jlink.log || [ $lWait -ge 100 ]; do sleep 0.1; lWait=$((lWait+1)); done; echo 'RTT ready, type a command (help lists them)'; JLinkRTTClient -RTTTelnetPort ${APP_JLINK_RTT_PORT}"
+    USES_TERMINAL
+    VERBATIM
 )

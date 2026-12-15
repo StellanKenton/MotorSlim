@@ -33,7 +33,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | `User/app/sensor/` | `sensortask.*` 传感器采集：AS5600 位置、母线电压和温度等慢速模拟量，滤波后供其他任务使用 |
 | `User/app/comm/` | `commtask.*` 上位机链路：现在调 `focDebugRun()` 把 scope 连续流和抓取上传出去；以后 USART3 收发、协议解析、遥测 |
 | `User/app/alarm/` | `alarmtask.*` 故障收集、消抖、锁存、处理动作 |
-| `User/app/system/` | `systemtask.*` 系统状态与心跳；`sysdebug.*` 系统 console 命令 |
+| `User/app/system/` | `systemtask.*` 系统状态；`sysdebug.*` 系统 console 命令 |
 | `User/app/background/` | `backgroundtask.*` 最低优先级杂务：轮询 console |
 | `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`motordebug.*` console 命令 `motor`：S1 板级调试（现在只有 PWM 开关和固定占空比）。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比、scope 测试）；TIM6 20 kHz 快速中断里跑 50 Hz 开环电压矢量和一相 RL 模型（2.55 Ω、0.9 mH），产生 scope 连续流、抓取数据和 Ozone 观察变量 `gFocDebugScope` |
 | `User/bsp/` | 板级：`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数，`bspfasttick.*` TIM6 快速周期中断（默认 20 kHz，优先级 1，回调里不能调 RTT），`bsppwm.*` TIM1 三相互补 PWM（启动时输出关闭） |
@@ -53,7 +53,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | 2 | safety | 5 ms | 慢速保护量检查，故障报给 alarm | 空壳 |
 | 3 | comm | 2 ms | USART3 收发、协议、遥测；现在先跑 `focDebugRun()`（scope 队列出队、抓取上传） | 只有 scope 上传 |
 | 4 | alarm | 10 ms | 故障收集、消抖、锁存、处理动作 | 空壳 |
-| 5 | system | 10 ms | 系统状态；每 1 s 打一行心跳；注册系统命令和 `foc` 命令，启动 TIM6 快速中断 | 只有心跳和命令 |
+| 5 | system | 10 ms | 系统状态；注册系统、`foc`、`motor` 命令，启动 TIM6 快速中断和 PWM（输出关闭） | 只有命令，不打心跳（运行时长用 `time` 命令看） |
 | 6 | background | 10 ms | 轮询 console，执行命令 | 已实现 |
 
 不放进任务的部分：
@@ -70,16 +70,17 @@ cd App
 cmake --preset debug             # 首次或改了 CMakeLists 后
 cmake --build --preset debug     # 产物：build/debug/app.elf / .hex / .bin / .map
 cmake --build --preset debug --target flash   # J-Link 烧录并运行
+cmake --build --preset debug --target reset   # J-Link 复位并运行
 cmake --build --preset debug --target rtt     # JLinkRTTLogger 把 RTT 通道 0 打到终端，Ctrl+C 退出
+cmake --build --preset debug --target console # 交互式 RTT：看日志并输入 console 命令，Ctrl+C 退出
 ```
 
-`flash` 和 `rtt` 需要 J-Link 已连接。在 WSL2 里，要先在 Windows 侧用 `usbipd attach --wsl --busid <id>` 把 J-Link 转进来。也可以用 `JLinkRTTViewerExe` 图形界面看日志（Device 选 `STM32G431CB`，接口 SWD）。
+J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，经 SSH 隧道）；探头直接插在本机 USB 时用 `cmake --preset debug -DAPP_JLINK_IP=` 重新配置。`console` 目标在后台让 JLinkExe 保持连接（RTT telnet 端口用 19031，避开其他工具默认的 19021），前台用 JLinkRTTClient。同一时间只保留一个 console：读 RTT 会取走数据，两个同时读会把日志分走，所以新开的 console 会先关掉还在运行的旧 console。等终端里出现 `RTT ready` 再输入命令，之前输入的会丢。用 `MotorSlim.code-workspace` 打开工程时，VS Code 状态栏左下角有 Build / Flash / Reset / RTT 四个按钮（需要 `usernamehw.commands` 扩展），对应工作区里的 `App: *` 任务，RTT 按钮就是 `console` 目标。在 WSL2 里，要先在 Windows 侧用 `usbipd attach --wsl --busid <id>` 把 J-Link 转进来。也可以用 `JLinkRTTViewerExe` 图形界面看日志（Device 选 `STM32G431CB`，接口 SWD）。
 
 正常输出：
 
 ```
 [    0.000] I/main: MotorSlim app start, sysclk 170000000 Hz
-[    1.000] I/system: alive, uptime 1000 ms
 ```
 
 ### console
