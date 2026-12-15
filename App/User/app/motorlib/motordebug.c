@@ -3,7 +3,9 @@
 * @brief    : "motor" console command for bring-up of the motor drive.
 * @details  : "motor" prints the PWM settings and state; "motor pwm on" sets
 *             50 / 25 / 75 % and MOE; "motor pwm off" clears MOE; "motor pwm a b c"
-*             sets duties in percent without touching MOE. Main-loop context only.
+*             sets duties in percent without touching MOE; "motor adc on|off" arms or
+*             disarms the current sampling (needs a handler registered with
+*             bspAdcSetHandler()). Main-loop context only.
 * @author   : Stellan
 * @date     : 2026-12-15
 * @version  :
@@ -14,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bspadc.h"
 #include "bsppwm.h"
 #include "console.h"
 #include "log.h"
@@ -38,10 +41,11 @@ static void motorDebugApplyDuty(void) {
 * @return : CONSOLE_STATUS_OK
 **/
 static int8_t motorDebugStatus(void) {
-    LOG_I(gMotorDebugTag, "pwm %lu Hz, ARR %lu, DTG %lu (%lu ns), MOE %s, duty %lu/%lu/%lu %%",
+    LOG_I(gMotorDebugTag, "pwm %lu Hz, ARR %lu, DTG %lu (%lu ns), MOE %s, duty %lu/%lu/%lu %%, adc %s",
           (unsigned long)BSPPWM_PERIOD_HZ, (unsigned long)BSPPWM_ARR, (unsigned long)BSPPWM_DTG,
           (unsigned long)BSPPWM_DEAD_TIME_NS, (bspPwmIsOutputEnabled() != 0U) ? "on" : "off",
-          (unsigned long)gMotorDebugDuty[0], (unsigned long)gMotorDebugDuty[1], (unsigned long)gMotorDebugDuty[2]);
+          (unsigned long)gMotorDebugDuty[0], (unsigned long)gMotorDebugDuty[1], (unsigned long)gMotorDebugDuty[2],
+          (bspAdcIsRunning() != 0U) ? "on" : "off");
     return CONSOLE_STATUS_OK;
 }
 
@@ -73,7 +77,7 @@ static int8_t motorDebugParseDuty(const char *text) {
 }
 
 /**
-* @brief  : "motor [pwm on|off|a b c]".
+* @brief  : "motor [pwm on|off|a b c | adc on|off]".
 * @param  : arguments Text after the command name.
 * @return : CONSOLE_STATUS_OK, or CONSOLE_STATUS_INVALID_ARGUMENT.
 **/
@@ -89,6 +93,15 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
         LOG_W(gMotorDebugTag, "outputs on: no motor and no bus voltage for this test");
     } else if (strcmp(arguments, "pwm off") == 0) {
         bspPwmOutputDisable();
+    } else if (strcmp(arguments, "adc on") == 0) {
+        int8_t lAdcRet = bspAdcStart();
+
+        if (lAdcRet != BSPADC_OK) {
+            LOG_E(gMotorDebugTag, "adc not started (%d)%s", lAdcRet,
+                  (lAdcRet == BSPADC_ERR_HANDLER) ? ": register a handler with bspAdcSetHandler()" : "");
+        }
+    } else if (strcmp(arguments, "adc off") == 0) {
+        bspAdcStop();
     } else if (strncmp(arguments, MOTORDEBUG_PWM_PREFIX, MOTORDEBUG_PWM_PREFIX_LEN) == 0) {
         lRet = motorDebugParseDuty(&arguments[MOTORDEBUG_PWM_PREFIX_LEN]);
     } else if (arguments[0] != '\0') {
@@ -103,19 +116,24 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "Motor drive: [pwm on | pwm off | pwm <a%> <b%> <c%>]", motorDebugConsoleMotor
+    "motor", "Motor drive: [pwm on | pwm off | pwm <a%> <b%> <c%> | adc on | adc off]", motorDebugConsoleMotor
 };
 
 /**
-* @brief  : Initialize the PWM with outputs off and register "motor".
+* @brief  : Initialize the PWM (outputs off) and the ADC (not armed), register "motor".
 * @param  : None
-* @return : MOTORDEBUG_OK, or the PWM / console status on failure.
+* @return : MOTORDEBUG_OK, or the PWM / ADC / console status on failure.
 * @note   : Main-loop context, once at boot, after the clock is at 170 MHz.
 **/
 int8_t motorDebugInit(void) {
     int8_t lRet = bspPwmInit();
 
     if (lRet != BSPPWM_OK) {
+        return lRet;
+    }
+    /* After the PWM: the ADC trigger comes from TIM1 */
+    lRet = bspAdcInit();
+    if (lRet != BSPADC_OK) {
         return lRet;
     }
 #if CONSOLE_ENABLE

@@ -7,7 +7,8 @@
 *             idle level of all six outputs low with OSSI = 1 (every FET off when
 *             MOE = 0); CCR preload, so a new duty takes effect at the next update
 *             event. TIM1 is frozen and its outputs disabled while the core is
-*             halted by the debugger.
+*             halted by the debugger. CH4 has no pin: it only makes the ADC
+*             trigger (OC4REF on TRGO2, rising one count before the peak).
 * @author   : Stellan
 * @date     : 2026-12-15
 * @version  :
@@ -126,6 +127,14 @@ int8_t bspPwmInit(void) {
     LL_TIM_OC_SetCompareCH2(TIM1, 0U);
     LL_TIM_OC_SetCompareCH3(TIM1, 0U);
 
+    /* ADC trigger: PWM mode 2 makes OC4REF high while CNT >= CCR4 counting up, so it
+       rises at CCR4 = ARR - 1, one count before the peak (the CMS mode only moves
+       the CC4IF flag, not OC4REF). TRGO2 = OC4REF: one rising edge per period. */
+    LL_TIM_OC_SetMode(TIM1, LL_TIM_CHANNEL_CH4, LL_TIM_OCMODE_PWM2);
+    LL_TIM_OC_EnablePreload(TIM1, LL_TIM_CHANNEL_CH4);
+    LL_TIM_OC_SetCompareCH4(TIM1, BSPPWM_ADC_TRIGGER_COMPARE);
+    LL_TIM_SetTriggerOutput2(TIM1, LL_TIM_TRGO2_OC4);
+
     /* OSSI: with MOE = 0 the outputs are driven to their idle level (low), not
        released; OSSR: same for a disabled channel while MOE = 1 */
     LL_TIM_SetOffStates(TIM1, LL_TIM_OSSI_ENABLE, LL_TIM_OSSR_ENABLE);
@@ -136,7 +145,8 @@ int8_t bspPwmInit(void) {
     LL_TIM_ClearFlag_UPDATE(TIM1);
     LL_TIM_CC_EnableChannel(TIM1, LL_TIM_CHANNEL_CH1 | LL_TIM_CHANNEL_CH1N |
                                   LL_TIM_CHANNEL_CH2 | LL_TIM_CHANNEL_CH2N |
-                                  LL_TIM_CHANNEL_CH3 | LL_TIM_CHANNEL_CH3N);
+                                  LL_TIM_CHANNEL_CH3 | LL_TIM_CHANNEL_CH3N |
+                                  LL_TIM_CHANNEL_CH4);   /* CH4: PA11 is not set to TIM1 AF, no pin output */
     LL_TIM_SetCounter(TIM1, 0U);
     LL_TIM_EnableCounter(TIM1);
 
