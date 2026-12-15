@@ -10,7 +10,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | 驱动库 | 只用 STM32CubeG4 LL（G4 没有标准库），从零搭，不用 CubeMX |
 | 构建 | CMake + Ninja + arm-none-eabi-gcc |
 | 时钟 / 频率 | SYSCLK 170 MHz（range 1 boost）；PWM 20 kHz 中心对齐，电流环 20 kHz（待实现） |
-| PWM（TIM1） | ARR 4250 中心对齐模式 1；CHx / CHxN 高有效；死区 DTG 50 = 294 ns（按不假设驱动死区叠加的保守模型取，示波器实测后再调小）；MOE = 0 时六路输出都为低（OSSI = 1）；调试器暂停内核时 TIM1 冻结、输出关闭。见 `bsppwm.*` |
+| PWM（TIM1） | ARR 4250 中心对齐模式 1；CHx / CHxN 高有效；死区 DTG 34 = 200 ns（示波器实测确认 FD6288 自带死区叠加在 TIM1 死区上，按手册最坏值加余量取）；MOE = 0 时六路输出都为低（OSSI = 1）；调试器暂停内核时 TIM1 冻结、输出关闭。见 `bsppwm.*` |
 | 位置传感器 | AS5600（I2C1，待实现） |
 | 日志 | `LOG_*` → SEGGER RTT 通道 0 |
 | 调试命令行 | console，RTT 下行通道 0 输入，回复走 `LOG_*`，见 [console.md](User/module/console/console.md) |

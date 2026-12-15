@@ -3,7 +3,7 @@
 * @brief    : TIM1 three-phase complementary PWM for the FD6288T gate driver.
 * @details  : Settings decided in FOC stage S1 step 2 (reasons in the S1 notes):
 *             ARR 4250 center-aligned mode 1 (20 kHz); CHx and CHxN active high
-*             (FD6288T outputs follow their inputs); dead time DTG 50 (294 ns);
+*             (FD6288T outputs follow their inputs); dead time DTG 34 (200 ns);
 *             idle level of all six outputs low with OSSI = 1 (every FET off when
 *             MOE = 0); CCR preload, so a new duty takes effect at the next update
 *             event. TIM1 is frozen and its outputs disabled while the core is

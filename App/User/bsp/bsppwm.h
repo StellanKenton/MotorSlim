@@ -35,13 +35,15 @@ extern "C" {
 
 /*
  * Dead time: DT = DTG x tDTS, tDTS = 1 / 170 MHz = 5.882 ns (CKD = 00, DTG[7:5] = 0xx).
- * 50 -> 294 ns. Chosen 2026-12-15 on the conservative model (driver dead time not
- * assumed to add): toff max 176 + T_off worst estimate 210 - DT min 110 - td(on) 7.7
- * = 268 ns lower bound at VCC 12 V. To be reduced once the scope has measured the
- * driver dead time and the real turn-off time.
+ * 34 -> 200 ns. Chosen 2026-12-15 after the scope confirmed that the FD6288T dead
+ * time adds to DT_tim (HO-LO gap moved 150 ns when DT_tim moved 147 ns). Lower bound
+ * with datasheet worst case: T_off estimate 210 + MT 30 - driver DT min 110 - td(on)
+ * 7.7 = 122 ns; + 20 ns for -40 degC (driver DT about 90) + 50 ns margin for the
+ * unmeasured T_off -> 192, rounded to 200. Tolerates T_off up to 288 ns. Revisit after
+ * measuring the real T_off under load.
  */
-#define BSPPWM_DTG                      50U
-#define BSPPWM_DEAD_TIME_NS             294U
+#define BSPPWM_DTG                      34U
+#define BSPPWM_DEAD_TIME_NS             200U
 
 #define BSPPWM_DUTY_MIN                 0.0f
 #define BSPPWM_DUTY_MAX                 1.0f
