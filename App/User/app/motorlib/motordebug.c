@@ -54,6 +54,7 @@ static int8_t motorDebugStatus(void) {
           (unsigned int)lRaw.u, (unsigned int)lRaw.v, (unsigned int)lRaw.w, (unsigned int)lRaw.vbus,
           (unsigned long)bspAdcGetVddaMv());
     motorCtrlPrintAdcStats();
+    motorCtrlPrintTiming();
     return CONSOLE_STATUS_OK;
 }
 

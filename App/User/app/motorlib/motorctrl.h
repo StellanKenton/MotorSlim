@@ -28,6 +28,7 @@ void motorCtrlStartAdcStats(void);
 void motorCtrlCancelAdcStats(void);
 void motorCtrlReportAdcStats(void);
 void motorCtrlPrintAdcStats(void);
+void motorCtrlPrintTiming(void);        /* Handler timing since the last call (S1 step 6) */
 
 #ifdef __cplusplus
 }

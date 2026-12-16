@@ -7,6 +7,9 @@
 *             loop turns the sums into mean and std and logs them; VBUS also in volts.
 *             Handover rule: the ISR writes the sums only while gMotorCtrlStatsDone
 *             is false. The main loop reads or resets them only while it is true.
+*             Timing (S1 step 6): the handler records its own duration (DWT cycles)
+*             and how long after the TIM1 peak it started (TIM1->CNT); "motor" prints
+*             and restarts these statistics.
 * @author   : Stellan
 * @date     : 2026-12-16
 * @version  :
@@ -18,6 +21,8 @@
 #include <stdbool.h>
 #include "stm32g4xx.h"
 
+#include "bsppwm.h"
+#include "bsptick.h"
 #include "log.h"
 
 #define MOTORCTRL_STATS_LOG_SCALE     1000U     /* Log mean and std with 3 decimals */
@@ -28,6 +33,8 @@
 #define MOTORCTRL_ADC_FULL_SCALE     4096.0f
 #define MOTORCTRL_MV_PER_V           1000.0f
 #define MOTORCTRL_VBUS_DIVIDER       26.0f
+#define MOTORCTRL_HZ_PER_MHZ         1000000U
+#define MOTORCTRL_US_FRAC_SCALE      100U       /* Print times in us with 2 decimals */
 
 /* Running sums of one channel, raw ADC counts */
 typedef struct {
@@ -47,6 +54,14 @@ static bool gMotorCtrlStatsProcessed = false;       /* Main loop only: this batc
 static bool gMotorCtrlStatsValid = false;           /* Main loop only: at least one batch has completed */
 static unsigned long gMotorCtrlMeanScaled[MOTORCTRL_STATS_CHANNEL_COUNT];   /* counts x 1000 */
 static unsigned long gMotorCtrlStdScaled[MOTORCTRL_STATS_CHANNEL_COUNT];    /* counts x 1000 */
+
+/* Handler timing (S1 step 6). ISR writes; the main loop snapshots and resets with IRQs masked. */
+static volatile uint32_t gMotorCtrlIsrRuns = 0U;        /* Handler runs since the last snapshot */
+static volatile uint64_t gMotorCtrlIsrCycSum = 0U;      /* Sum of durations, core cycles */
+static volatile uint32_t gMotorCtrlIsrCycMax = 0U;      /* Longest duration, core cycles */
+static volatile uint32_t gMotorCtrlEntryMin = UINT32_MAX;   /* Earliest start after the peak, TIM1 counts */
+static volatile uint32_t gMotorCtrlEntryMax = 0U;       /* Latest start after the peak, TIM1 counts */
+static volatile uint32_t gMotorCtrlEntryLate = 0U;      /* Starts with TIM1 counting up: more than half a period late */
 
 /**
 * @brief  : Add one sample of U/V/W/VBUS to the sums; set the done flag at the last one.
@@ -72,22 +87,62 @@ static void motorCtrlAccumulateAdcStats(stBspAdcRaw raw) {
 }
 
 /**
+* @brief  : Record the duration of this handler run and where in the PWM period it started.
+* @param  : start    DWT cycle count read first in the handler
+* @param  : tim1Cnt  TIM1->CNT read at handler start
+* @param  : tim1Down Non-zero if TIM1 was counting down at handler start
+* @return : None
+* @note   : ISR context, called last. The trigger is the counter peak (CNT = ARR); after it
+*           TIM1 counts down, so ARR - CNT is the time since the peak in TIM1 counts. TIM1
+*           and the core both run at 170 MHz, so one count is one core cycle (5.9 ns).
+*           Counting up at entry means the start came after the valley: counted as late.
+**/
+static void motorCtrlRecordTiming(uint32_t start, uint32_t tim1Cnt, uint32_t tim1Down) {
+    uint32_t lCycles = (uint32_t)(bspTickGetCycles() - start);
+
+    gMotorCtrlIsrRuns++;
+    gMotorCtrlIsrCycSum += lCycles;
+    if (lCycles > gMotorCtrlIsrCycMax) {
+        gMotorCtrlIsrCycMax = lCycles;
+    }
+    if (tim1Down != 0U) {
+        uint32_t lEntry = BSPPWM_ARR - tim1Cnt;
+
+        if (lEntry < gMotorCtrlEntryMin) {
+            gMotorCtrlEntryMin = lEntry;
+        }
+        if (lEntry > gMotorCtrlEntryMax) {
+            gMotorCtrlEntryMax = lEntry;
+        }
+    } else {
+        gMotorCtrlEntryLate++;
+    }
+}
+
+/**
 * @brief  : ADC JEOS handler: read U/V/W/VBUS, keep the latest sample, feed the statistics.
 * @param  : None
 * @return : None
 * @note   : Called from ADC1_2_IRQHandler (priority 0) once per PWM period, after the
 *           JEOS flag is cleared. PC6 is low while it runs (width = handler time on the scope).
-*           No logging and no blocking here.
+*           The DWT duration covers the same span plus the two timing reads, so it should
+*           be a little longer than the PC6 width. No logging and no blocking here.
 **/
 static void motorCtrlAdcHandler(void) {
+    uint32_t lStart = bspTickGetCycles();          /* First: start of the timed span */
+    uint32_t lTim1Cnt = TIM1->CNT;                 /* Distance from the peak, see motorCtrlRecordTiming */
+    uint32_t lTim1Down = TIM1->CR1 & TIM_CR1_DIR;  /* DIR = 1 while counting down */
     stBspAdcRaw lRaw;
+
     bspAdcDebugPinLow();
     bspAdcReadRaw(&lRaw);
     gMotorCtrlRaw = lRaw;
     if (!gMotorCtrlStatsDone) {
         motorCtrlAccumulateAdcStats(lRaw);
     }
+    /* S1 step 6: current conversion and the three CCR writes go here */
     bspAdcDebugPinHigh();
+    motorCtrlRecordTiming(lStart, lTim1Cnt, lTim1Down);   /* Last: ends the timed span */
 }
 
 /**
@@ -252,6 +307,82 @@ void motorCtrlPrintAdcStats(void) {
     }
     if (gMotorCtrlStatsValid) {
         motorCtrlLogAdcStats();
+    }
+}
+
+/**
+* @brief  : Convert a cycle count to microseconds with two decimals.
+* @param  : cycles  Number of clock cycles.
+* @param  : clockHz Clock that counted them.
+* @param  : whole   Whole microseconds.
+* @param  : frac    Hundredths of a microsecond.
+* @return : None
+**/
+static void motorCtrlCyclesToUs(uint32_t cycles, uint32_t clockHz, unsigned long *whole,
+                                unsigned long *frac) {
+    uint32_t lCyclesPerUs = clockHz / MOTORCTRL_HZ_PER_MHZ;
+    uint64_t lHundredths = (lCyclesPerUs != 0U) ?
+                           (((uint64_t)cycles * MOTORCTRL_US_FRAC_SCALE) / lCyclesPerUs) : 0U;
+
+    *whole = (unsigned long)(lHundredths / MOTORCTRL_US_FRAC_SCALE);
+    *frac = (unsigned long)(lHundredths % MOTORCTRL_US_FRAC_SCALE);
+}
+
+/**
+* @brief  : Print the handler timing since the last call, then restart it.
+* @param  : None
+* @return : None
+* @note   : Main-loop context. The snapshot and reset are done with IRQs masked so that
+*           no run is counted twice or lost between them.
+**/
+void motorCtrlPrintTiming(void) {
+    uint32_t lPrimask = __get_PRIMASK();
+    uint32_t lRuns;
+    uint64_t lSum;
+    uint32_t lMax;
+    uint32_t lEntryMin;
+    uint32_t lEntryMax;
+    uint32_t lLate;
+    unsigned long lAvgUs;
+    unsigned long lAvgFrac;
+    unsigned long lMaxUs;
+    unsigned long lMaxFrac;
+    unsigned long lEntryMinUs;
+    unsigned long lEntryMinFrac;
+    unsigned long lEntryMaxUs;
+    unsigned long lEntryMaxFrac;
+
+    __disable_irq();
+    lRuns = gMotorCtrlIsrRuns;
+    lSum = gMotorCtrlIsrCycSum;
+    lMax = gMotorCtrlIsrCycMax;
+    lEntryMin = gMotorCtrlEntryMin;
+    lEntryMax = gMotorCtrlEntryMax;
+    lLate = gMotorCtrlEntryLate;
+    gMotorCtrlIsrRuns = 0U;
+    gMotorCtrlIsrCycSum = 0U;
+    gMotorCtrlIsrCycMax = 0U;
+    gMotorCtrlEntryMin = UINT32_MAX;
+    gMotorCtrlEntryMax = 0U;
+    gMotorCtrlEntryLate = 0U;
+    __set_PRIMASK(lPrimask);
+
+    if (lRuns == 0U) {
+        LOG_I(gMotorCtrlTag, "isr timing: no runs since the last report");
+        return;
+    }
+    motorCtrlCyclesToUs((uint32_t)(lSum / lRuns), SystemCoreClock, &lAvgUs, &lAvgFrac);
+    motorCtrlCyclesToUs(lMax, SystemCoreClock, &lMaxUs, &lMaxFrac);
+    LOG_I(gMotorCtrlTag, "isr time avg %lu.%02lu us max %lu.%02lu us over %lu runs",
+          lAvgUs, lAvgFrac, lMaxUs, lMaxFrac, (unsigned long)lRuns);
+    if (lEntryMin <= lEntryMax) {
+        motorCtrlCyclesToUs(lEntryMin, BSPPWM_TIMER_CLOCK_HZ, &lEntryMinUs, &lEntryMinFrac);
+        motorCtrlCyclesToUs(lEntryMax, BSPPWM_TIMER_CLOCK_HZ, &lEntryMaxUs, &lEntryMaxFrac);
+        LOG_I(gMotorCtrlTag, "isr start after peak min %lu.%02lu us max %lu.%02lu us, late %lu",
+              lEntryMinUs, lEntryMinFrac, lEntryMaxUs, lEntryMaxFrac, (unsigned long)lLate);
+    } else {
+        LOG_I(gMotorCtrlTag, "isr start after peak: none while counting down, late %lu",
+              (unsigned long)lLate);
     }
 }
 
