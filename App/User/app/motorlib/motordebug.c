@@ -5,7 +5,8 @@
 *             50 / 25 / 75 % and MOE; "motor pwm off" clears MOE; "motor pwm a b c"
 *             sets duties in percent without touching MOE; "motor adc on|off" arms or
 *             disarms the current sampling (needs a handler registered with
-*             bspAdcSetHandler()). Main-loop context only.
+*             bspAdcSetHandler()); "motor offset" measures offset with MOE off.
+*             Main-loop context only.
 * @author   : Stellan
 * @date     : 2026-12-15
 * @version  :
@@ -51,6 +52,7 @@ static int8_t motorDebugStatus(void) {
           (bspAdcIsRunning() != 0U) ? "on" : "off");
     LOG_I(gMotorDebugTag, "adc raw U=%u V=%u W=%u VBUS=%u",
           (unsigned int)lRaw.u, (unsigned int)lRaw.v, (unsigned int)lRaw.w, (unsigned int)lRaw.vbus);
+    motorCtrlPrintAdcStats();
     return CONSOLE_STATUS_OK;
 }
 
@@ -82,7 +84,29 @@ static int8_t motorDebugParseDuty(const char *text) {
 }
 
 /**
-* @brief  : "motor [pwm on|off|a b c | adc on|off]".
+* @brief  : Start a fresh offset measurement with PWM outputs disabled.
+* @param  : None
+* @return : CONSOLE_STATUS_OK or CONSOLE_STATUS_ERROR.
+**/
+static int8_t motorDebugStartOffset(void) {
+    if (bspPwmIsOutputEnabled() != 0U) {
+        LOG_W(gMotorDebugTag, "offset requires MOE off; use motor pwm off");
+        return CONSOLE_STATUS_ERROR;
+    }
+    if (bspAdcIsRunning() == 0U) {
+        int8_t lRet = bspAdcStart();
+
+        if (lRet != BSPADC_OK) {
+            LOG_E(gMotorDebugTag, "offset: adc not started (%d)", lRet);
+            return CONSOLE_STATUS_ERROR;
+        }
+    }
+    motorCtrlStartAdcStats();
+    return CONSOLE_STATUS_OK;
+}
+
+/**
+* @brief  : "motor [pwm on|off|a b c | adc on|off | offset]".
 * @param  : arguments Text after the command name.
 * @return : CONSOLE_STATUS_OK, or CONSOLE_STATUS_INVALID_ARGUMENT.
 **/
@@ -94,6 +118,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
         gMotorDebugDuty[1] = MOTORDEBUG_TEST_DUTY_B;
         gMotorDebugDuty[2] = MOTORDEBUG_TEST_DUTY_C;
         motorDebugApplyDuty();
+        motorCtrlCancelAdcStats();
         bspPwmOutputEnable();
         LOG_W(gMotorDebugTag, "outputs on: no motor and no bus voltage for this test");
     } else if (strcmp(arguments, "pwm off") == 0) {
@@ -106,7 +131,10 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
                   (lAdcRet == BSPADC_ERR_HANDLER) ? ": register a handler with bspAdcSetHandler()" : "");
         }
     } else if (strcmp(arguments, "adc off") == 0) {
+        motorCtrlCancelAdcStats();
         bspAdcStop();
+    } else if (strcmp(arguments, "offset") == 0) {
+        lRet = motorDebugStartOffset();
     } else if (strncmp(arguments, MOTORDEBUG_PWM_PREFIX, MOTORDEBUG_PWM_PREFIX_LEN) == 0) {
         lRet = motorDebugParseDuty(&arguments[MOTORDEBUG_PWM_PREFIX_LEN]);
     } else if (arguments[0] != '\0') {
@@ -121,7 +149,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "Motor drive: [pwm on | pwm off | pwm <a%> <b%> <c%> | adc on | adc off]", motorDebugConsoleMotor
+    "motor", "Motor drive: [pwm on | pwm off | pwm <a%> <b%> <c%> | adc on | adc off | offset]", motorDebugConsoleMotor
 };
 
 /**

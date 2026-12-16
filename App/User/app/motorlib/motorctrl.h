@@ -23,7 +23,11 @@ extern "C" {
 
 void motorCtrlInit(void);               /* Register the JEOS handler */
 stBspAdcRaw motorCtrlGetRaw(void);     /* Latest raw sample, for display */
-void motorCtrlReportAdcStats(void);     /* Main loop: log offset and noise once ready */
+/* Main-loop offset measurement API. Start only with MOE clear. */
+void motorCtrlStartAdcStats(void);
+void motorCtrlCancelAdcStats(void);
+void motorCtrlReportAdcStats(void);
+void motorCtrlPrintAdcStats(void);
 
 #ifdef __cplusplus
 }
