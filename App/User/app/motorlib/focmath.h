@@ -8,7 +8,7 @@
 * @author   : Stellan
 * @date     : 2026-12-11
 * @version  :
-* @copyright: Copyright (c) 2026 ResMed. All rights reserved.
+* @copyright: Copyright (c) 2026 Stellan. All rights reserved.
 ***********************************************************************************/
 #ifndef FOCMATH_H
 #define FOCMATH_H

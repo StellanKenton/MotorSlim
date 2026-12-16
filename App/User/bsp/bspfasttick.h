@@ -9,7 +9,7 @@
 * @author   : Stellan
 * @date     : 2026-12-11
 * @version  :
-* @copyright: Copyright (c) 2026 ResMed. All rights reserved.
+* @copyright: Copyright (c) 2026 Stellan. All rights reserved.
 ***********************************************************************************/
 #ifndef BSPFASTTICK_H
 #define BSPFASTTICK_H

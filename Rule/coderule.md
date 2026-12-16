@@ -38,7 +38,7 @@ C 工程（App）遵循本文；Upper（Python）只适用第 1、4、7 节，�
 * @author   : Stellan
 * @date     : YYYY-MM-DD
 * @version  :
-* @copyright: Copyright (c) 2026 ResMed. All rights reserved.
+* @copyright: Copyright (c) 2026 Stellan. All rights reserved.
 ***********************************************************************************/
 ...
 /**************************End of file********************************/
