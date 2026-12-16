@@ -18,6 +18,7 @@
 #include "log.h"
 #include "motordebug.h"
 #include "sysdebug.h"
+#include "motorctrl.h"
 
 static const char *const gSystemTaskTag = "system";
 
@@ -46,6 +47,7 @@ int8_t systemTaskInit(void) {
     if (lRet != MOTORDEBUG_OK) {
         LOG_E(gSystemTaskTag, "motor debug init failed (%d), PWM not started", lRet);
     }
+    motorCtrlInit();
     return SYSTEMTASK_OK;
 }
 
@@ -56,7 +58,7 @@ int8_t systemTaskInit(void) {
 * @note   : Main-loop context only; must return quickly and never block.
 **/
 void systemTaskRun(void) {
-    /* Nothing periodic yet: system state, watchdog and the option-byte check come later */
+    motorCtrlReportAdcStats();
 }
 
 /**************************End of file********************************/

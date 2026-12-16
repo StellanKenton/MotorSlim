@@ -35,7 +35,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | `User/app/alarm/` | `alarmtask.*` 故障收集、消抖、锁存、处理动作 |
 | `User/app/system/` | `systemtask.*` 系统状态；`sysdebug.*` 系统 console 命令 |
 | `User/app/background/` | `backgroundtask.*` 最低优先级杂务：轮询 console |
-| `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`motordebug.*` console 命令 `motor`：S1 板级调试（现在只有 PWM 开关和固定占空比）。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比、scope 测试）；TIM6 20 kHz 快速中断里跑 50 Hz 开环电压矢量和一相 RL 模型（2.55 Ω、0.9 mH），产生 scope 连续流、抓取数据和 Ozone 观察变量 `gFocDebugScope` |
+| `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`motorctrl.*` 注册 ADC JEOS 回调并保存最新的四路原始采样；`motordebug.*` 提供 `motor` 命令，控制 PWM 和 ADC 采样并显示状态。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比、scope 测试）；TIM6 20 kHz 快速中断里跑 50 Hz 开环电压矢量和一相 RL 模型（2.55 Ω、0.9 mH），产生 scope 连续流、抓取数据和 Ozone 观察变量 `gFocDebugScope` |
 | `User/bsp/` | 板级：`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数，`bspfasttick.*` TIM6 快速周期中断（默认 20 kHz，优先级 1，回调里不能调 RTT），`bsppwm.*` TIM1 三相互补 PWM（启动时输出关闭） |
 | `User/module/log/` | 日志 core + RTT port，见 [log.md](User/module/log/log.md) |
 | `User/module/console/` | 调试命令行 core + RTT port，见 [console.md](User/module/console/console.md) |
@@ -114,10 +114,11 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 
 | 命令 | 作用 |
 |---|---|
-| `motor` | 打印 PWM 频率、ARR、DTG（死区 ns）、MOE 状态和当前占空比 |
+| `motor` | 打印 PWM 频率、ARR、DTG（死区 ns）、MOE 状态、当前占空比、ADC 开关状态及最近一次的 U、V、W、VBUS 原始值。首次采样前四路均为 0 |
 | `motor pwm on` | 占空比设为 U 50 %、V 25 %、W 75 %，置 MOE，打一行提醒不接电机和母线 |
 | `motor pwm off` | 清 MOE，六路输出回到低电平 |
 | `motor pwm <a> <b> <c>` | 设三相占空比（整数百分比 0–100），不改 MOE |
+| `motor adc on\|off` | 启动或停止 TIM1 触发的 ADC 采样；停止后保留最后一次采样 |
 
 ### 看实时曲线
 

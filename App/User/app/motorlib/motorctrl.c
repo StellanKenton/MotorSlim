@@ -1,0 +1,150 @@
+/************************************************************************************
+* @file     : motorctrl.c
+* @brief    : Motor control core.
+* @details  : Registers the ADC JEOS handler (20 kHz, priority 0). The handler keeps
+*             the latest raw sample of U, V, W and VBUS, and during S1 step 4 sums
+*             U/V/W over MOTORCTRL_STATS_SAMPLE_COUNT periods. The main loop
+*             turns the sums into the offset (mean) and noise (std) and logs them.
+*             Handover rule: the ISR writes the sums only while gMotorCtrlStatsDone
+*             is false; the main loop reads them only after it became true.
+* @author   : Stellan
+* @date     : 2026-12-16
+* @version  :
+* @copyright: Copyright (c) 2026 Stellan. All rights reserved.
+***********************************************************************************/
+#include "motorctrl.h"
+
+#include <math.h>
+#include <stdbool.h>
+#include "stm32g4xx.h"
+
+#include "log.h"
+
+#define MOTORCTRL_STATS_LOG_SCALE     1000U     /* Log mean and std with 3 decimals */
+
+/* Running sums of one phase, raw ADC counts */
+typedef struct {
+    uint32_t sum;           /* Sum of samples, max 1024 x 4095 */
+    uint64_t sumSquares;    /* Sum of squared samples, max 1024 x 4095^2 = 1.7e10 */
+} stMotorCtrlPhaseStats;
+
+static volatile stBspAdcRaw gMotorCtrlRaw = {0U, 0U, 0U, 0U};    /* Latest sample, written by the ISR */
+
+/* Offset and noise statistics of U/V/W (S1 step 4) */
+static volatile stMotorCtrlPhaseStats gMotorCtrlPhaseStats[MOTORCTRL_PHASE_COUNT];   /* Sums, ISR writes until done */
+static uint32_t gMotorCtrlStatsCount = 0U;          /* Samples summed so far, ISR only */
+static volatile bool gMotorCtrlStatsDone = false;   /* Set by the ISR at the last sample; sums are frozen from then on */
+
+static const char *const gMotorCtrlTag = "motorctrl";
+static bool gMotorCtrlStatsReported = false;        /* Main loop only: the result has been logged once */
+
+/**
+* @brief  : Add one sample of U/V/W to the sums; set the done flag at the last one.
+* @param  : raw: raw results of this PWM period
+* @return : None
+* @note   : ISR context. Ranges: sum <= 1024 x 4095 (fits uint32), sample^2 <= 4095^2
+*           (fits uint32), sumSquares <= 1024 x 4095^2 = 1.7e10 (needs uint64).
+**/
+static void motorCtrlAccumulateAdcStats(stBspAdcRaw raw) {
+    const uint32_t lSamples[MOTORCTRL_PHASE_COUNT] = {raw.u, raw.v, raw.w};
+    uint32_t lPhase;
+
+    for (lPhase = 0U; lPhase < MOTORCTRL_PHASE_COUNT; lPhase++) {
+        uint32_t lSample = lSamples[lPhase];
+
+        gMotorCtrlPhaseStats[lPhase].sum += lSample;
+        gMotorCtrlPhaseStats[lPhase].sumSquares += lSample * lSample;
+    }
+    gMotorCtrlStatsCount++;
+    if (gMotorCtrlStatsCount == MOTORCTRL_STATS_SAMPLE_COUNT) {
+        gMotorCtrlStatsDone = true;
+    }
+}
+
+/**
+* @brief  : ADC JEOS handler: read U/V/W/VBUS, keep the latest sample, feed the statistics.
+* @param  : None
+* @return : None
+* @note   : Called from ADC1_2_IRQHandler (priority 0) once per PWM period, after the
+*           JEOS flag is cleared. PC6 is low while it runs (width = handler time on the scope).
+*           No logging and no blocking here.
+**/
+static void motorCtrlAdcHandler(void) {
+    stBspAdcRaw lRaw;
+    bspAdcDebugPinLow();
+    bspAdcReadRaw(&lRaw);
+    gMotorCtrlRaw = lRaw;
+    if (!gMotorCtrlStatsDone) {
+        motorCtrlAccumulateAdcStats(lRaw);
+    }
+    bspAdcDebugPinHigh();
+}
+
+/**
+* @brief  : Register the sampling handler with the ADC driver.
+* @param  : None
+* @return : None
+* @note   : Call before "motor adc on" (bspAdcStart refuses to start without a handler).
+**/
+void motorCtrlInit(void) {
+    bspAdcSetHandler(motorCtrlAdcHandler);
+}
+
+/**
+* @brief  : Return a copy of the latest raw sample.
+* @param  : None
+* @return : Latest U/V/W/VBUS raw values (all 0 before the first conversion)
+* @note   : Main-loop use. The struct is 8 bytes, so the copy is done with interrupts
+*           masked; otherwise the ISR could update it halfway and mix two periods.
+*           PRIMASK is saved and restored, so it is also safe if called with IRQs off.
+**/
+stBspAdcRaw motorCtrlGetRaw(void) {
+    stBspAdcRaw lRaw;
+    uint32_t lPrimask = __get_PRIMASK();
+
+    __disable_irq();
+    lRaw = gMotorCtrlRaw;
+    __set_PRIMASK(lPrimask);
+    return lRaw;
+}
+
+/**
+* @brief  : Once the ISR has collected all samples, log mean and std of U/V/W once.
+* @param  : None
+* @return : None
+* @note   : Main-loop context (systemTaskRun). Variance is computed in integers as
+*           (N x sum(x^2) - sum(x)^2) / N^2, which is exact and never negative; the
+*           float form E[x^2] - mean^2 can be off by about 1 LSB^2 (both terms ~ 4.2e6,
+*           float step 0.5), as large as the variance itself (a few LSB^2).
+*           Values are logged as fixed point with 3 decimals.
+**/
+void motorCtrlReportAdcStats(void) {
+    static const char lPhaseNames[MOTORCTRL_PHASE_COUNT] = {'U', 'V', 'W'};
+    stMotorCtrlPhaseStats lStats[MOTORCTRL_PHASE_COUNT];
+    uint32_t lPhase;
+
+    if (gMotorCtrlStatsReported || !gMotorCtrlStatsDone) {
+        return;
+    }
+    /* Done is set, so the ISR no longer writes the sums: plain copy is safe */
+    for (lPhase = 0U; lPhase < MOTORCTRL_PHASE_COUNT; lPhase++) {
+        lStats[lPhase] = gMotorCtrlPhaseStats[lPhase];
+    }
+    gMotorCtrlStatsReported = true;
+    for (lPhase = 0U; lPhase < MOTORCTRL_PHASE_COUNT; lPhase++) {
+        uint64_t lSum = lStats[lPhase].sum;
+        uint64_t lVarianceNumerator =   /* N^2 x variance, max 1024 x 1.7e10 = 1.8e13 */
+            MOTORCTRL_STATS_SAMPLE_COUNT * lStats[lPhase].sumSquares - lSum * lSum;
+        float lMean = (float)lSum / (float)MOTORCTRL_STATS_SAMPLE_COUNT;
+        float lStd = sqrtf((float)lVarianceNumerator) / (float)MOTORCTRL_STATS_SAMPLE_COUNT;
+        unsigned long lMeanScaled = (unsigned long)(lMean * MOTORCTRL_STATS_LOG_SCALE + 0.5f);
+        unsigned long lStdScaled = (unsigned long)(lStd * MOTORCTRL_STATS_LOG_SCALE + 0.5f);
+
+        LOG_I(gMotorCtrlTag, "adc %c: mean=%lu.%03lu std=%lu.%03lu counts",
+              lPhaseNames[lPhase], lMeanScaled / MOTORCTRL_STATS_LOG_SCALE,
+              lMeanScaled % MOTORCTRL_STATS_LOG_SCALE, lStdScaled / MOTORCTRL_STATS_LOG_SCALE,
+              lStdScaled % MOTORCTRL_STATS_LOG_SCALE);
+    }
+}
+
+/**************************End of file********************************/

@@ -20,6 +20,7 @@
 #include "bsppwm.h"
 #include "console.h"
 #include "log.h"
+#include "motorctrl.h"
 
 static const char *const gMotorDebugTag = "motor";
 static uint32_t gMotorDebugDuty[MOTORDEBUG_PHASES] = {0U, 0U, 0U};   /* Last duties set, percent */
@@ -41,11 +42,15 @@ static void motorDebugApplyDuty(void) {
 * @return : CONSOLE_STATUS_OK
 **/
 static int8_t motorDebugStatus(void) {
+    stBspAdcRaw lRaw = motorCtrlGetRaw();
+
     LOG_I(gMotorDebugTag, "pwm %lu Hz, ARR %lu, DTG %lu (%lu ns), MOE %s, duty %lu/%lu/%lu %%, adc %s",
           (unsigned long)BSPPWM_PERIOD_HZ, (unsigned long)BSPPWM_ARR, (unsigned long)BSPPWM_DTG,
           (unsigned long)BSPPWM_DEAD_TIME_NS, (bspPwmIsOutputEnabled() != 0U) ? "on" : "off",
           (unsigned long)gMotorDebugDuty[0], (unsigned long)gMotorDebugDuty[1], (unsigned long)gMotorDebugDuty[2],
           (bspAdcIsRunning() != 0U) ? "on" : "off");
+    LOG_I(gMotorDebugTag, "adc raw U=%u V=%u W=%u VBUS=%u",
+          (unsigned int)lRaw.u, (unsigned int)lRaw.v, (unsigned int)lRaw.w, (unsigned int)lRaw.vbus);
     return CONSOLE_STATUS_OK;
 }
 
@@ -135,7 +140,7 @@ int8_t motorDebugInit(void) {
     lRet = bspAdcInit();
     if (lRet != BSPADC_OK) {
         return lRet;
-    }
+    }    
 #if CONSOLE_ENABLE
     return consoleRegisterCommand(&gMotorDebugConsoleCommand);
 #else

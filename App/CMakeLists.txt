@@ -77,6 +77,7 @@ set(USER_SOURCES
     ${USER_DIR}/app/comm/commtask.c
     ${USER_DIR}/app/motorlib/focdebug.c
     ${USER_DIR}/app/motorlib/focmath.c
+    ${USER_DIR}/app/motorlib/motorctrl.c
     ${USER_DIR}/app/motorlib/motordebug.c
     ${USER_DIR}/app/safety/safetytask.c
     ${USER_DIR}/app/sensor/sensortask.c
