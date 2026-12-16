@@ -76,8 +76,11 @@ I = (adc - offsetAdc) * 3.3 / (4096 * 0.005 * 7.3333) ≈ (adc - offsetAdc) * 0.
 R45 = 75kΩ（上）、R46 = 3kΩ（下），C58 = 33nF。分压比 26，满量程 85.8 V。
 
 ```
-vbus = adc * 3.3 / 4096 * 26
+vbus = adc * VDDA / 4096 * 26
 ```
+
+ADC 的满量程是 VDDA，不是固定的 3.3 V。固件开机用 VREFINT 测 VDDA（`bspAdcGetVddaMv()`），换算都用实测值。这块板子只用母线供电时 VDDA 约 3.29 V（VREFINT）/ 3.27 V（万用表）；J-Link 给板子供电时被顶到约 3.44 V，相电流噪声也从约 0.7 LSB 增加到约 4 LSB。测量时 J-Link 不要给板子供电。
+相电流公式里的 3.3 同样应换成实测 VDDA：3.29 V 时 1 LSB = 21.9 mA。
 
 ### 4.3 电位器
 

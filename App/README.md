@@ -114,14 +114,14 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 
 | 命令 | 作用 |
 |---|---|
-| `motor` | 打印 PWM 频率、ARR、DTG（死区 ns）、MOE 状态、当前占空比、ADC 开关状态、最近一次的 U、V、W、VBUS 原始值及最近测得的三相偏置和标准差。首次采样前原始值均为 0 |
+| `motor` | 打印 PWM 频率、ARR、DTG（死区 ns）、MOE 状态、当前占空比、ADC 开关状态、最近一次的 U、V、W、VBUS 原始值、开机时用 VREFINT 测得的 VDDA，以及最近测得的三相偏置和标准差。首次采样前原始值均为 0 |
 | `motor pwm on` | 占空比设为 U 50 %、V 25 %、W 75 %，置 MOE，打一行提醒不接电机和母线 |
 | `motor pwm off` | 清 MOE，六路输出回到低电平 |
 | `motor pwm <a> <b> <c>` | 设三相占空比（整数百分比 0–100），不改 MOE |
 | `motor adc on\|off` | 启动或停止 TIM1 触发的 ADC 采样；停止后保留最后一次采样 |
-| `motor offset` | MOE = 0 时重新采集 U、V、W 各 1024 点，必要时启动 ADC。完成后打印偏置和标准差。测量中打开 PWM 输出或停止 ADC 会中止该次测量 |
+| `motor offset` | MOE = 0 时重新采集 U、V、W、VBUS 各 1024 点，必要时启动 ADC。完成后打印三相偏置和标准差，以及 VBUS 的均值和标准差（counts 和换算后的伏特，按实测 VDDA 换算）。测量中打开 PWM 输出或停止 ADC 会中止该次测量 |
 
-第 ④ 步分别在 11 V 和 13 V 下执行 `motor offset` 并记录输出。
+第 ④、⑤ 步分别在 11 V、12 V、13 V 下执行 `motor offset` 并记录输出：三相偏置和标准差看第 ④ 步，VBUS 和电源面板读数比较看第 ⑤ 步（相差 < 0.2 V）。测量时 J-Link 不要给板子供电（只连 SWD 数据线）：J-Link 供电会把 +3.3V 顶到约 3.44 V，相电流噪声从约 0.7 LSB 增加到约 4 LSB，VBUS 也读偏。
 
 ### 看实时曲线
 

@@ -47,6 +47,7 @@ static OPAMP_TypeDef *const gBspAdcOpamps[] = {OPAMP1, OPAMP2, OPAMP3};
 
 static volatile pfBspAdcHandler gBspAdcHandler = NULL;
 static uint8_t gBspAdcReady = 0U;
+static uint32_t gBspAdcVddaMv = BSPADC_VDDA_DEFAULT_MV;   /* Measured at init from VREFINT */
 
 /**
 * @brief  : Busy-wait on the DWT cycle counter.
@@ -160,6 +161,53 @@ static int8_t bspAdcEnable(ADC_TypeDef *adc) {
 }
 
 /**
+* @brief  : Measure VDDA with ADC1: average VREFINT_SAMPLES conversions of VREFINT.
+* @param  : None
+* @return : BSPADC_OK, or BSPADC_ERR_VREFINT on a timeout or an implausible result.
+* @note   : Init only: ADC1 enabled, injected trigger not armed, VREFEN set at least
+*           LL_ADC_DELAY_VREFINT_STAB_US earlier. Uses the regular group with a software
+*           start; the injected sampling does not use the regular group.
+*           VREFINT_CAL is the factory reading of VREFINT at VDDA = VREFINT_CAL_VREF (3000 mV).
+**/
+static int8_t bspAdcMeasureVdda(void) {
+    const uint32_t lTimeoutCycles = BSPADC_TIMEOUT_US * (BSPADC_CORE_CLOCK_HZ / BSPTICK_US_PER_S);
+    uint32_t lSum = 0U;
+    uint32_t lIndex;
+    uint32_t lVddaMv;
+
+    LL_ADC_REG_SetTriggerSource(ADC1, LL_ADC_REG_TRIG_SOFTWARE);
+    LL_ADC_REG_SetContinuousMode(ADC1, LL_ADC_REG_CONV_SINGLE);
+    LL_ADC_REG_SetOverrun(ADC1, LL_ADC_REG_OVR_DATA_OVERWRITTEN);
+    LL_ADC_REG_SetSequencerLength(ADC1, LL_ADC_REG_SEQ_SCAN_DISABLE);
+    LL_ADC_REG_SetSequencerRanks(ADC1, LL_ADC_REG_RANK_1, LL_ADC_CHANNEL_VREFINT);
+    LL_ADC_SetChannelSamplingTime(ADC1, LL_ADC_CHANNEL_VREFINT, LL_ADC_SAMPLINGTIME_247CYCLES_5);
+
+    for (lIndex = 0U; lIndex < BSPADC_VREFINT_SAMPLES; lIndex++) {
+        uint32_t lStart;
+
+        LL_ADC_ClearFlag_EOC(ADC1);
+        LL_ADC_REG_StartConversion(ADC1);
+        lStart = bspTickGetCycles();
+        while (LL_ADC_IsActiveFlag_EOC(ADC1) == 0U) {
+            if ((bspTickGetCycles() - lStart) > lTimeoutCycles) {
+                return BSPADC_ERR_VREFINT;
+            }
+        }
+        lSum += LL_ADC_REG_ReadConversionData12(ADC1);   /* Reading clears EOC */
+    }
+    if (lSum == 0U) {
+        return BSPADC_ERR_VREFINT;
+    }
+    /* VDDA = 3000 mV x CAL / (sum / N), rounded; max 3000 x 4095 x 16 = 2.0e8 fits uint32 */
+    lVddaMv = ((VREFINT_CAL_VREF * (uint32_t)(*VREFINT_CAL_ADDR) * BSPADC_VREFINT_SAMPLES) + (lSum / 2U)) / lSum;
+    if ((lVddaMv < BSPADC_VDDA_MIN_MV) || (lVddaMv > BSPADC_VDDA_MAX_MV)) {
+        return BSPADC_ERR_VREFINT;
+    }
+    gBspAdcVddaMv = lVddaMv;
+    return BSPADC_OK;
+}
+
+/**
 * @brief  : Configure OPAMP1-3, ADC1/ADC2 and the interrupt; does not arm the trigger.
 * @param  : None
 * @return : BSPADC_OK, or a negative BSPADC_ERR_* code.
@@ -187,6 +235,8 @@ int8_t bspAdcInit(void) {
     /* Common settings need both ADCs disabled */
     LL_ADC_SetCommonClock(ADC12_COMMON, LL_ADC_CLOCK_SYNC_PCLK_DIV4);
     LL_ADC_SetMultimode(ADC12_COMMON, LL_ADC_MULTI_DUAL_INJ_SIMULT);
+    /* VREFINT for the VDDA measurement; it settles during calibration (12 us max) */
+    LL_ADC_SetCommonPathInternalCh(ADC12_COMMON, LL_ADC_PATH_INTERNAL_VREFINT);
 
     lRet = bspAdcCalibrate(ADC1);
     if (lRet == BSPADC_OK) {
@@ -209,6 +259,12 @@ int8_t bspAdcInit(void) {
     if (lRet == BSPADC_OK) {
         lRet = bspAdcEnable(ADC2);
     }
+    if (lRet != BSPADC_OK) {
+        return lRet;
+    }
+
+    bspAdcWaitUs(LL_ADC_DELAY_VREFINT_STAB_US);
+    lRet = bspAdcMeasureVdda();
     if (lRet != BSPADC_OK) {
         return lRet;
     }
@@ -296,6 +352,16 @@ void bspAdcReadRaw(stBspAdcRaw *raw) {
     raw->v = LL_ADC_INJ_ReadConversionData12(ADC2, LL_ADC_INJ_RANK_1);
     raw->w = LL_ADC_INJ_ReadConversionData12(ADC1, LL_ADC_INJ_RANK_2);
     raw->vbus = LL_ADC_INJ_ReadConversionData12(ADC2, LL_ADC_INJ_RANK_2);
+}
+
+/**
+* @brief  : VDDA measured from VREFINT at init.
+* @param  : None
+* @return : VDDA in mV; BSPADC_VDDA_DEFAULT_MV before a successful bspAdcInit().
+* @note   : Any context. The ADC full scale is VDDA: volts = counts x VDDA / 4096.
+**/
+uint32_t bspAdcGetVddaMv(void) {
+    return gBspAdcVddaMv;
 }
 
 /**

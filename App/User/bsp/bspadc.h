@@ -14,6 +14,8 @@
 *               rank 2: ADC1_IN12 PB1 phase W  | ADC2_IN1 PA0 bus voltage (588 ns later)
 *             End of the injected sequence (JEOS of ADC1) calls the registered
 *             handler at priority 0. PC6 is a debug output for that handler.
+*             At init ADC1 also converts VREFINT (regular group, software start)
+*             to measure VDDA, the ADC reference; bspAdcGetVddaMv() returns it.
 * @author   : Stellan
 * @date     : 2026-12-15
 * @version  :
@@ -34,6 +36,7 @@ extern "C" {
 #define BSPADC_ERR_READY                (-3)    /* ADRDY did not come in time */
 #define BSPADC_ERR_HANDLER              (-4)    /* bspAdcStart() without a handler */
 #define BSPADC_ERR_STATE                (-5)    /* bspAdcInit() not done or failed */
+#define BSPADC_ERR_VREFINT              (-6)    /* VREFINT conversion timed out, or VDDA out of range */
 
 /* ADC clock = HCLK / 4: 170 MHz / 4 = 42.5 MHz (datasheet limit 52 MHz) */
 #define BSPADC_CORE_CLOCK_HZ            170000000U
@@ -43,6 +46,14 @@ extern "C" {
 #define BSPADC_REGULATOR_WAIT_US        20U     /* tADCVREG_STUP */
 #define BSPADC_TIMEOUT_US               1000U   /* Calibration and ADRDY */
 #define BSPADC_CALIB_TO_ENABLE_CYCLES   (4U * (BSPADC_CORE_CLOCK_HZ / BSPADC_CLOCK_HZ))   /* 4 ADC clocks */
+
+/* VDDA from VREFINT at init: VDDA = 3.0 V x VREFINT_CAL / VREFINT_DATA. VDDA moves with how
+   the board is powered (3.44 V with the J-Link supplying it, 3.27 V without), so it is
+   measured instead of assumed. Sampling 247.5 cycles = 5.8 us (DS12589 table 20: >= 4 us). */
+#define BSPADC_VREFINT_SAMPLES          16U     /* Conversions averaged, 6.1 us each */
+#define BSPADC_VDDA_MIN_MV              3000U   /* Plausible range for a 3.3 V rail */
+#define BSPADC_VDDA_MAX_MV              3600U   /* VDDA absolute operating maximum */
+#define BSPADC_VDDA_DEFAULT_MV          3300U   /* Until bspAdcInit() has measured it */
 
 /* Raw 12-bit results of one PWM period */
 typedef struct {
@@ -61,6 +72,7 @@ int8_t bspAdcStart(void);
 void bspAdcStop(void);
 uint8_t bspAdcIsRunning(void);
 void bspAdcReadRaw(stBspAdcRaw *raw);
+uint32_t bspAdcGetVddaMv(void);
 void bspAdcDebugPinLow(void);
 void bspAdcDebugPinHigh(void);
 void ADC1_2_IRQHandler(void);

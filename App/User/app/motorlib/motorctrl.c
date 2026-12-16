@@ -2,9 +2,9 @@
 * @file     : motorctrl.c
 * @brief    : Motor control core.
 * @details  : Registers the ADC JEOS handler (20 kHz, priority 0). The handler keeps
-*             the latest raw sample of U, V, W and VBUS, and during S1 step 4 sums
-*             U/V/W over MOTORCTRL_STATS_SAMPLE_COUNT periods. The main loop
-*             turns the sums into the offset (mean) and noise (std) and logs them.
+*             the latest raw sample of U, V, W and VBUS, and on request sums all four
+*             over MOTORCTRL_STATS_SAMPLE_COUNT periods (S1 steps 4 and 5). The main
+*             loop turns the sums into mean and std and logs them; VBUS also in volts.
 *             Handover rule: the ISR writes the sums only while gMotorCtrlStatsDone
 *             is false. The main loop reads or resets them only while it is true.
 * @author   : Stellan
@@ -21,42 +21,49 @@
 #include "log.h"
 
 #define MOTORCTRL_STATS_LOG_SCALE     1000U     /* Log mean and std with 3 decimals */
+#define MOTORCTRL_STATS_CHANNEL_COUNT (MOTORCTRL_PHASE_COUNT + 1U)   /* U, V, W, VBUS */
+#define MOTORCTRL_STATS_VBUS         MOTORCTRL_PHASE_COUNT          /* Index of VBUS in the statistics */
+/* vbus = adc x VDDA / 4096 x 26 (R45 75k / R46 3k, Shared/Docum/hardware.md 4.2);
+   VDDA is measured from VREFINT by bspAdcInit() */
+#define MOTORCTRL_ADC_FULL_SCALE     4096.0f
+#define MOTORCTRL_MV_PER_V           1000.0f
+#define MOTORCTRL_VBUS_DIVIDER       26.0f
 
-/* Running sums of one phase, raw ADC counts */
+/* Running sums of one channel, raw ADC counts */
 typedef struct {
     uint32_t sum;           /* Sum of samples, max 1024 x 4095 */
     uint64_t sumSquares;    /* Sum of squared samples, max 1024 x 4095^2 = 1.7e10 */
-} stMotorCtrlPhaseStats;
+} stMotorCtrlAdcStats;
 
 static volatile stBspAdcRaw gMotorCtrlRaw = {0U, 0U, 0U, 0U};    /* Latest sample, written by the ISR */
 
-/* Offset and noise statistics of U/V/W (S1 step 4) */
-static volatile stMotorCtrlPhaseStats gMotorCtrlPhaseStats[MOTORCTRL_PHASE_COUNT];   /* Sums, ISR writes until done */
+/* Mean and noise statistics of U/V/W (S1 step 4) and VBUS (S1 step 5) */
+static volatile stMotorCtrlAdcStats gMotorCtrlAdcStats[MOTORCTRL_STATS_CHANNEL_COUNT];   /* Sums, ISR writes until done */
 static volatile uint32_t gMotorCtrlStatsCount = 0U; /* ISR increments, main loop resets while done */
 static volatile bool gMotorCtrlStatsDone = true;    /* Frozen until the main loop starts a batch */
 
 static const char *const gMotorCtrlTag = "motorctrl";
 static bool gMotorCtrlStatsProcessed = false;       /* Main loop only: this batch has been processed */
 static bool gMotorCtrlStatsValid = false;           /* Main loop only: at least one batch has completed */
-static unsigned long gMotorCtrlMeanScaled[MOTORCTRL_PHASE_COUNT];
-static unsigned long gMotorCtrlStdScaled[MOTORCTRL_PHASE_COUNT];
+static unsigned long gMotorCtrlMeanScaled[MOTORCTRL_STATS_CHANNEL_COUNT];   /* counts x 1000 */
+static unsigned long gMotorCtrlStdScaled[MOTORCTRL_STATS_CHANNEL_COUNT];    /* counts x 1000 */
 
 /**
-* @brief  : Add one sample of U/V/W to the sums; set the done flag at the last one.
+* @brief  : Add one sample of U/V/W/VBUS to the sums; set the done flag at the last one.
 * @param  : raw: raw results of this PWM period
 * @return : None
 * @note   : ISR context. Ranges: sum <= 1024 x 4095 (fits uint32), sample^2 <= 4095^2
 *           (fits uint32), sumSquares <= 1024 x 4095^2 = 1.7e10 (needs uint64).
 **/
 static void motorCtrlAccumulateAdcStats(stBspAdcRaw raw) {
-    const uint32_t lSamples[MOTORCTRL_PHASE_COUNT] = {raw.u, raw.v, raw.w};
-    uint32_t lPhase;
+    const uint32_t lSamples[MOTORCTRL_STATS_CHANNEL_COUNT] = {raw.u, raw.v, raw.w, raw.vbus};
+    uint32_t lChannel;
 
-    for (lPhase = 0U; lPhase < MOTORCTRL_PHASE_COUNT; lPhase++) {
-        uint32_t lSample = lSamples[lPhase];
+    for (lChannel = 0U; lChannel < MOTORCTRL_STATS_CHANNEL_COUNT; lChannel++) {
+        uint32_t lSample = lSamples[lChannel];
 
-        gMotorCtrlPhaseStats[lPhase].sum += lSample;
-        gMotorCtrlPhaseStats[lPhase].sumSquares += lSample * lSample;
+        gMotorCtrlAdcStats[lChannel].sum += lSample;
+        gMotorCtrlAdcStats[lChannel].sumSquares += lSample * lSample;
     }
     gMotorCtrlStatsCount++;
     if (gMotorCtrlStatsCount == MOTORCTRL_STATS_SAMPLE_COUNT) {
@@ -122,26 +129,47 @@ stBspAdcRaw motorCtrlGetRaw(void) {
 *           Values are logged as fixed point with 3 decimals.
 **/
 static bool motorCtrlUpdateAdcStats(void) {
-    uint32_t lPhase;
+    uint32_t lChannel;
 
     if (!gMotorCtrlStatsDone || gMotorCtrlStatsProcessed ||
         (gMotorCtrlStatsCount != MOTORCTRL_STATS_SAMPLE_COUNT)) {
         return false;
     }
     /* The ISR has stopped writing. Process only full batches. */
-    for (lPhase = 0U; lPhase < MOTORCTRL_PHASE_COUNT; lPhase++) {
-        stMotorCtrlPhaseStats lStats = gMotorCtrlPhaseStats[lPhase];
+    for (lChannel = 0U; lChannel < MOTORCTRL_STATS_CHANNEL_COUNT; lChannel++) {
+        stMotorCtrlAdcStats lStats = gMotorCtrlAdcStats[lChannel];
         uint64_t lSum = lStats.sum;
         uint64_t lVarianceNumerator =   /* N^2 x variance, max 1024 x 1.7e10 = 1.8e13 */
             MOTORCTRL_STATS_SAMPLE_COUNT * lStats.sumSquares - lSum * lSum;
         float lMean = (float)lSum / (float)MOTORCTRL_STATS_SAMPLE_COUNT;
         float lStd = sqrtf((float)lVarianceNumerator) / (float)MOTORCTRL_STATS_SAMPLE_COUNT;
-        gMotorCtrlMeanScaled[lPhase] = (unsigned long)(lMean * MOTORCTRL_STATS_LOG_SCALE + 0.5f);
-        gMotorCtrlStdScaled[lPhase] = (unsigned long)(lStd * MOTORCTRL_STATS_LOG_SCALE + 0.5f);
+        gMotorCtrlMeanScaled[lChannel] = (unsigned long)(lMean * MOTORCTRL_STATS_LOG_SCALE + 0.5f);
+        gMotorCtrlStdScaled[lChannel] = (unsigned long)(lStd * MOTORCTRL_STATS_LOG_SCALE + 0.5f);
     }
     gMotorCtrlStatsProcessed = true;
     gMotorCtrlStatsValid = true;
     return true;
+}
+
+/**
+* @brief  : Print the latest VBUS mean and std, in counts and in volts.
+* @param  : None
+* @return : None
+* @note   : Main-loop context. 1 count = VDDA / 4096 x 26, about 20.8 mV at VDDA = 3.27 V.
+**/
+static void motorCtrlLogVbusStats(void) {
+    const float lVddaV = (float)bspAdcGetVddaMv() / MOTORCTRL_MV_PER_V;
+    const float lMvPerScaledCount = lVddaV / MOTORCTRL_ADC_FULL_SCALE * MOTORCTRL_VBUS_DIVIDER;
+    unsigned long lMeanScaled = gMotorCtrlMeanScaled[MOTORCTRL_STATS_VBUS];
+    unsigned long lStdScaled = gMotorCtrlStdScaled[MOTORCTRL_STATS_VBUS];
+    /* Scaled counts are counts x 1000, so x (V per count) gives mV */
+    unsigned long lMeanMv = (unsigned long)((float)lMeanScaled * lMvPerScaledCount + 0.5f);
+    unsigned long lStdMv = (unsigned long)((float)lStdScaled * lMvPerScaledCount + 0.5f);
+
+    LOG_I(gMotorCtrlTag, "adc VBUS: mean=%lu.%03lu std=%lu.%03lu counts -> %lu.%03lu V, std %lu mV",
+          lMeanScaled / MOTORCTRL_STATS_LOG_SCALE, lMeanScaled % MOTORCTRL_STATS_LOG_SCALE,
+          lStdScaled / MOTORCTRL_STATS_LOG_SCALE, lStdScaled % MOTORCTRL_STATS_LOG_SCALE,
+          lMeanMv / 1000UL, lMeanMv % 1000UL, lStdMv);
 }
 
 /**
@@ -162,6 +190,7 @@ static void motorCtrlLogAdcStats(void) {
               lMeanScaled % MOTORCTRL_STATS_LOG_SCALE, lStdScaled / MOTORCTRL_STATS_LOG_SCALE,
               lStdScaled % MOTORCTRL_STATS_LOG_SCALE);
     }
+    motorCtrlLogVbusStats();
 }
 
 /**
@@ -171,18 +200,17 @@ static void motorCtrlLogAdcStats(void) {
 * @note   : Main-loop context. The caller checks MOE before starting.
 **/
 void motorCtrlStartAdcStats(void) {
-    uint32_t lPhase;
+    uint32_t lChannel;
 
     gMotorCtrlStatsDone = true;
     (void)motorCtrlUpdateAdcStats();
-    for (lPhase = 0U; lPhase < MOTORCTRL_PHASE_COUNT; lPhase++) {
-        gMotorCtrlPhaseStats[lPhase].sum = 0U;
-        gMotorCtrlPhaseStats[lPhase].sumSquares = 0U;
+    for (lChannel = 0U; lChannel < MOTORCTRL_STATS_CHANNEL_COUNT; lChannel++) {
+        gMotorCtrlAdcStats[lChannel].sum = 0U;
+        gMotorCtrlAdcStats[lChannel].sumSquares = 0U;
     }
     gMotorCtrlStatsCount = 0U;
     gMotorCtrlStatsProcessed = false;
-    
-    gMotorCtrlStatsDone = false;
+    gMotorCtrlStatsDone = false;   /* Last: hands the zeroed sums back to the ISR */
 }
 
 /**

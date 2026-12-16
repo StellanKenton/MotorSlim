@@ -50,8 +50,9 @@ static int8_t motorDebugStatus(void) {
           (unsigned long)BSPPWM_DEAD_TIME_NS, (bspPwmIsOutputEnabled() != 0U) ? "on" : "off",
           (unsigned long)gMotorDebugDuty[0], (unsigned long)gMotorDebugDuty[1], (unsigned long)gMotorDebugDuty[2],
           (bspAdcIsRunning() != 0U) ? "on" : "off");
-    LOG_I(gMotorDebugTag, "adc raw U=%u V=%u W=%u VBUS=%u",
-          (unsigned int)lRaw.u, (unsigned int)lRaw.v, (unsigned int)lRaw.w, (unsigned int)lRaw.vbus);
+    LOG_I(gMotorDebugTag, "adc raw U=%u V=%u W=%u VBUS=%u, VDDA %lu mV",
+          (unsigned int)lRaw.u, (unsigned int)lRaw.v, (unsigned int)lRaw.w, (unsigned int)lRaw.vbus,
+          (unsigned long)bspAdcGetVddaMv());
     motorCtrlPrintAdcStats();
     return CONSOLE_STATUS_OK;
 }
@@ -168,7 +169,8 @@ int8_t motorDebugInit(void) {
     lRet = bspAdcInit();
     if (lRet != BSPADC_OK) {
         return lRet;
-    }    
+    }
+    LOG_I(gMotorDebugTag, "VDDA %lu mV (from VREFINT)", (unsigned long)bspAdcGetVddaMv());
 #if CONSOLE_ENABLE
     return consoleRegisterCommand(&gMotorDebugConsoleCommand);
 #else
