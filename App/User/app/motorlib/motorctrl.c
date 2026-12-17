@@ -25,24 +25,12 @@
 #include "bsptick.h"
 #include "log.h"
 
-#define MOTORCTRL_STATS_LOG_SCALE     1000U     /* Log mean and std with 3 decimals */
-#define MOTORCTRL_STATS_CHANNEL_COUNT (MOTORCTRL_PHASE_COUNT + 1U)   /* U, V, W, VBUS */
-#define MOTORCTRL_STATS_VBUS         MOTORCTRL_PHASE_COUNT          /* Index of VBUS in the statistics */
-/* vbus = adc x VDDA / 4096 x 26 (R45 75k / R46 3k, Shared/Docum/hardware.md 4.2);
-   VDDA is measured from VREFINT by bspAdcInit() */
-#define MOTORCTRL_ADC_FULL_SCALE     4096.0f
-#define MOTORCTRL_MV_PER_V           1000.0f
-#define MOTORCTRL_VBUS_DIVIDER       26.0f
-#define MOTORCTRL_HZ_PER_MHZ         1000000U
-#define MOTORCTRL_US_FRAC_SCALE      100U       /* Print times in us with 2 decimals */
-
-/* Running sums of one channel, raw ADC counts */
-typedef struct {
-    uint32_t sum;           /* Sum of samples, max 1024 x 4095 */
-    uint64_t sumSquares;    /* Sum of squared samples, max 1024 x 4095^2 = 1.7e10 */
-} stMotorCtrlAdcStats;
-
-static volatile stBspAdcRaw gMotorCtrlRaw = {0U, 0U, 0U, 0U};    /* Latest sample, written by the ISR */
+/* Main loop publishes a complete calibration with IRQs masked. The ISR owns
+   the sample, except that a new calibration invalidates the previous currents. */
+static volatile float gMotorCtrlAmpsPerCount;   /* Set once before arming the ADC */
+static volatile stFocMathAbc gMotorCtrlOffset;  /* U/V/W means in raw counts */
+static volatile bool gMotorCtrlOffsetValid = false;
+static volatile stMotorCtrlSample gMotorCtrlSample;
 
 /* Mean and noise statistics of U/V/W (S1 step 4) and VBUS (S1 step 5) */
 static volatile stMotorCtrlAdcStats gMotorCtrlAdcStats[MOTORCTRL_STATS_CHANNEL_COUNT];   /* Sums, ISR writes until done */
@@ -51,7 +39,6 @@ static volatile bool gMotorCtrlStatsDone = true;    /* Frozen until the main loo
 
 static const char *const gMotorCtrlTag = "motorctrl";
 static bool gMotorCtrlStatsProcessed = false;       /* Main loop only: this batch has been processed */
-static bool gMotorCtrlStatsValid = false;           /* Main loop only: at least one batch has completed */
 static unsigned long gMotorCtrlMeanScaled[MOTORCTRL_STATS_CHANNEL_COUNT];   /* counts x 1000 */
 static unsigned long gMotorCtrlStdScaled[MOTORCTRL_STATS_CHANNEL_COUNT];    /* counts x 1000 */
 
@@ -120,7 +107,7 @@ static void motorCtrlRecordTiming(uint32_t start, uint32_t tim1Cnt, uint32_t tim
 }
 
 /**
-* @brief  : ADC JEOS handler: read U/V/W/VBUS, keep the latest sample, feed the statistics.
+* @brief  : Sample the ADC, convert calibrated phase currents and write the test duties.
 * @param  : None
 * @return : None
 * @note   : Called from ADC1_2_IRQHandler (priority 0) once per PWM period, after the
@@ -136,41 +123,51 @@ static void motorCtrlAdcHandler(void) {
 
     bspAdcDebugPinLow();
     bspAdcReadRaw(&lRaw);
-    gMotorCtrlRaw = lRaw;
+    gMotorCtrlSample.raw = lRaw;
     if (!gMotorCtrlStatsDone) {
         motorCtrlAccumulateAdcStats(lRaw);
     }
-    /* S1 step 6: current conversion and the three CCR writes go here */
+    if (gMotorCtrlOffsetValid) {
+        const float lK = gMotorCtrlAmpsPerCount;
+
+        gMotorCtrlSample.current.a = ((float)lRaw.u - gMotorCtrlOffset.a) * lK;
+        gMotorCtrlSample.current.b = ((float)lRaw.v - gMotorCtrlOffset.b) * lK;
+        gMotorCtrlSample.current.c = ((float)lRaw.w - gMotorCtrlOffset.c) * lK;
+        gMotorCtrlSample.currentValid = true;
+    }
+    /* JEOS owns CCR1-3 while sampling, even before the first calibration. MOE stays unchanged. */
+    bspPwmSetDuty(MOTORCTRL_TEST_DUTY_U, MOTORCTRL_TEST_DUTY_V, MOTORCTRL_TEST_DUTY_W);
     bspAdcDebugPinHigh();
     motorCtrlRecordTiming(lStart, lTim1Cnt, lTim1Down);   /* Last: ends the timed span */
 }
 
 /**
-* @brief  : Register the sampling handler with the ADC driver.
+* @brief  : Compute A/count from the boot VREFINT measurement and register the handler.
 * @param  : None
 * @return : None
-* @note   : Call before "motor adc on" (bspAdcStart refuses to start without a handler).
+* @note   : Main loop, after bspAdcInit() succeeds and before arming the ADC.
 **/
 void motorCtrlInit(void) {
+    const float lVddaV = (float)bspAdcGetVddaMv() / MOTORCTRL_MV_PER_V;
+
+    gMotorCtrlAmpsPerCount = lVddaV / MOTORCTRL_ADC_FULL_SCALE / (MOTORCTRL_SHUNT_OHM * MOTORCTRL_CURRENT_GAIN);
     bspAdcSetHandler(motorCtrlAdcHandler);
 }
 
 /**
-* @brief  : Return a copy of the latest raw sample.
+* @brief  : Snapshot raw counts and phase currents from the same PWM period.
 * @param  : None
-* @return : Latest U/V/W/VBUS raw values (all 0 before the first conversion)
-* @note   : Main-loop use. The struct is 8 bytes, so the copy is done with interrupts
-*           masked; otherwise the ISR could update it halfway and mix two periods.
-*           PRIMASK is saved and restored, so it is also safe if called with IRQs off.
+* @return : Latest sample. Currents are in A only when currentValid is true.
+* @note   : Main loop. Mask JEOS for the multi-field copy.
 **/
-stBspAdcRaw motorCtrlGetRaw(void) {
-    stBspAdcRaw lRaw;
+stMotorCtrlSample motorCtrlGetSample(void) {
+    stMotorCtrlSample lSample;
     uint32_t lPrimask = __get_PRIMASK();
 
     __disable_irq();
-    lRaw = gMotorCtrlRaw;
+    lSample = gMotorCtrlSample;
     __set_PRIMASK(lPrimask);
-    return lRaw;
+    return lSample;
 }
 
 /**
@@ -184,6 +181,8 @@ stBspAdcRaw motorCtrlGetRaw(void) {
 *           Values are logged as fixed point with 3 decimals.
 **/
 static bool motorCtrlUpdateAdcStats(void) {
+    float lMeans[MOTORCTRL_STATS_CHANNEL_COUNT];
+    uint32_t lPrimask;
     uint32_t lChannel;
 
     if (!gMotorCtrlStatsDone || gMotorCtrlStatsProcessed ||
@@ -198,11 +197,21 @@ static bool motorCtrlUpdateAdcStats(void) {
             MOTORCTRL_STATS_SAMPLE_COUNT * lStats.sumSquares - lSum * lSum;
         float lMean = (float)lSum / (float)MOTORCTRL_STATS_SAMPLE_COUNT;
         float lStd = sqrtf((float)lVarianceNumerator) / (float)MOTORCTRL_STATS_SAMPLE_COUNT;
+        lMeans[lChannel] = lMean;
         gMotorCtrlMeanScaled[lChannel] = (unsigned long)(lMean * MOTORCTRL_STATS_LOG_SCALE + 0.5f);
         gMotorCtrlStdScaled[lChannel] = (unsigned long)(lStd * MOTORCTRL_STATS_LOG_SCALE + 0.5f);
     }
+    /* Keep the previous calibration until all three unrounded means are ready.
+       Mask JEOS on every replacement, including when the old offset is valid. */
+    lPrimask = __get_PRIMASK();
+    __disable_irq();
+    gMotorCtrlOffset.a = lMeans[0];
+    gMotorCtrlOffset.b = lMeans[1];
+    gMotorCtrlOffset.c = lMeans[2];
+    gMotorCtrlSample.currentValid = false;
+    gMotorCtrlOffsetValid = true;   /* Publish last */
+    __set_PRIMASK(lPrimask);
     gMotorCtrlStatsProcessed = true;
-    gMotorCtrlStatsValid = true;
     return true;
 }
 
@@ -297,15 +306,14 @@ void motorCtrlReportAdcStats(void) {
 **/
 void motorCtrlPrintAdcStats(void) {
     if (!gMotorCtrlStatsDone) {
-        LOG_I(gMotorCtrlTag, "adc offset: collecting%s",
-              gMotorCtrlStatsValid ? " (showing previous result)" : "");
+        LOG_I(gMotorCtrlTag, "adc offset: collecting%s",gMotorCtrlOffsetValid ? " (showing previous result)" : "");
     } else {
         (void)motorCtrlUpdateAdcStats();
-        if (!gMotorCtrlStatsValid) {
+        if (!gMotorCtrlOffsetValid) {
             LOG_I(gMotorCtrlTag, "adc offset: no completed measurement");
         }
     }
-    if (gMotorCtrlStatsValid) {
+    if (gMotorCtrlOffsetValid) {
         motorCtrlLogAdcStats();
     }
 }

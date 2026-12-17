@@ -21,10 +21,7 @@ extern "C" {
 
 #define MOTORDEBUG_OK                   1
 
-/* "motor pwm on" test pattern, percent of the PWM period (S1 step 2) */
-#define MOTORDEBUG_TEST_DUTY_A          50U
-#define MOTORDEBUG_TEST_DUTY_B          25U
-#define MOTORDEBUG_TEST_DUTY_C          75U
+#define MOTORDEBUG_MA_PER_A             1000.0f
 #define MOTORDEBUG_PERCENT              100U
 #define MOTORDEBUG_PHASES               3U
 #define MOTORDEBUG_DECIMAL_BASE         10

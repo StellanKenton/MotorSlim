@@ -46,8 +46,9 @@ int8_t systemTaskInit(void) {
     lRet = motorDebugInit();
     if (lRet != MOTORDEBUG_OK) {
         LOG_E(gSystemTaskTag, "motor debug init failed (%d), PWM not started", lRet);
+    } else {
+        motorCtrlInit();
     }
-    motorCtrlInit();
     return SYSTEMTASK_OK;
 }
 
