@@ -10,6 +10,10 @@
 *             capture that "foc step" triggers with a voltage step on the RL
 *             model. "foc flood on|off" fills the scope link to measure its
 *             throughput. Console and upload run in the main loop.
+*             The fast loop owns the scope only with FOCDEBUG_FAST_LOOP_ENABLE = 1.
+*             By default (0) TIM6 stays off and the scope is left to the current
+*             loop (motorctrl, S1 step 7); "bench", "vec", "cap" and "scope" (link
+*             counters) still work, "step", "flood" and "scope on|off" are refused.
 * @author   : Stellan
 * @date     : 2026-12-11
 * @version  :
@@ -37,6 +41,11 @@ extern "C" {
 /* "foc vec" output: wait until the RTT up buffer has room before each vector */
 #define FOCDEBUG_DRAIN_PENDING_BYTE     256U
 #define FOCDEBUG_DRAIN_TIMEOUT_MS       50U
+
+/* 1: TIM6 fast loop runs and owns the scope stream and capture (test signal).
+   0: TIM6 stays off; the current-loop interrupt owns the scope. The scope allows
+   one producer for the stream and one for the capture, so only one of the two. */
+#define FOCDEBUG_FAST_LOOP_ENABLE       0U
 
 /* Fast loop: TIM6 at FOCDEBUG_FAST_RATE_HZ stands in for the current-loop interrupt */
 #define FOCDEBUG_FAST_RATE_HZ           20000U

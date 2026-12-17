@@ -15,7 +15,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | 日志 | `LOG_*` → SEGGER RTT 通道 0 |
 | 调试命令行 | console，RTT 下行通道 0 输入，回复走 `LOG_*`，见 [console.md](User/module/console/console.md) |
 | 实时曲线（波形采集统一按此） | scope，二进制帧走 RTT 上行通道 1，电脑端用 [Upper](../Upper/README.md) 画图，见 [scope.md](User/module/scope/scope.md)。两条路：**1 kHz 连续流**看慢变量和稳态（id/iq、转速、电压）：控制中断里每 20 拍取平均后 `scopeQueuePush()`，角度类量取最新值不平均；**20 kHz 触发抓取**看快过程（电流环阶跃、振荡、高速相电流）：控制中断里 `scopeCaptureSample()`，在施加阶跃的同一拍先 `scopeCaptureTrigger()`，抓满后由 comm 任务上传。2026-12-14 实测两条路同时跑都不丢帧，连续流只占 RTT 上限（约 200 KB/s）的 16%，见 [Upper/README.md](../Upper/README.md) 2.2 节。Ozone 采样和串口不作为看波形的手段 |
-| 快速中断 | TIM6 20 kHz（优先级 1），在 TIM1 触发的 ADC 中断写好之前代替电流环中断，用来搭数据通路和测耗时 |
+| 快速中断 | TIM6 20 kHz（优先级 1），在 TIM1 触发的 ADC 中断写好之前代替电流环中断，用来搭数据通路和测耗时。S1 第 ⑦ 步起默认不启动（`focdebug.h` 的 `FOCDEBUG_FAST_LOOP_ENABLE` = 0），scope 交给 ADC 中断；改成 1 才恢复 focdebug 测试信号，两者不能同时写 scope |
 | 上位机通信 | USART3（待实现） |
 | 升级 | 不用 Bootloader、不做升级，App 占满 flash，从 0x08000000 运行，用 J-Link 烧录 |
 | BOOT0 选项字节 | PB8 有上拉，`nSWBOOT0` 必须为 0、`nBOOT0` 为 1，否则断电重启进系统 Bootloader。这块板子已经是对的（2026-12-11 读到 `OPTR = 0xFBEFF8AA`），2026-12-15 断电冷启动直接运行 App。App 不在启动时检查或改写；换新板子时先用 J-Link 读一次 `OPTR` |
@@ -36,8 +36,8 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | `User/app/alarm/` | `alarmtask.*` 故障收集、消抖、锁存、处理动作 |
 | `User/app/system/` | `systemtask.*` 系统状态；`sysdebug.*` 系统 console 命令 |
 | `User/app/background/` | `backgroundtask.*` 最低优先级杂务：轮询 console |
-| `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`motorctrl.*` 注册 ADC JEOS 回调并保存最新的四路原始采样；`motordebug.*` 提供 `motor` 命令，控制 PWM 和 ADC 采样并显示状态。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比、scope 测试）；TIM6 20 kHz 快速中断里跑 50 Hz 开环电压矢量和一相 RL 模型（2.55 Ω、0.9 mH），产生 scope 连续流、抓取数据和 Ozone 观察变量 `gFocDebugScope` |
-| `User/bsp/` | 板级：`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数，`bspfasttick.*` TIM6 快速周期中断（默认 20 kHz，优先级 1，回调里不能调 RTT），`bsppwm.*` TIM1 三相互补 PWM（启动时输出关闭） |
+| `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`motorctrl.*` 注册 ADC JEOS 回调：保存最新的四路原始采样，offset 生效后换算三相电流（A），ADC 运行时每拍写测试占空比 50 / 25 / 75 %，记录中断耗时；`motordebug.*` 提供 `motor` 命令，控制 PWM 和 ADC 采样并显示状态。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比、scope 测试）；`FOCDEBUG_FAST_LOOP_ENABLE` = 1 时，TIM6 20 kHz 快速中断里跑 50 Hz 开环电压矢量和一相 RL 模型（2.55 Ω、0.9 mH），产生 scope 连续流、抓取数据和 Ozone 观察变量 `gFocDebugScope`；默认 0，不启动 TIM6、不配置 scope |
+| `User/bsp/` | 板级：`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数，`bspfasttick.*` TIM6 快速周期中断（默认 20 kHz，优先级 1，回调里不能调 RTT；现在只有 focdebug 在开关为 1 时使用），`bsppwm.*` TIM1 三相互补 PWM（启动时输出关闭） |
 | `User/module/log/` | 日志 core + RTT port，见 [log.md](User/module/log/log.md) |
 | `User/module/console/` | 调试命令行 core + RTT port，见 [console.md](User/module/console/console.md) |
 | `User/module/scope/` | 上位机实时曲线 core + RTT 通道 1 port，见 [scope.md](User/module/scope/scope.md) |
@@ -54,12 +54,12 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | 2 | safety | 5 ms | 慢速保护量检查，故障报给 alarm | 空壳 |
 | 3 | comm | 2 ms | USART3 收发、协议、遥测；现在先跑 `focDebugRun()`（scope 队列出队、抓取上传） | 只有 scope 上传 |
 | 4 | alarm | 10 ms | 故障收集、消抖、锁存、处理动作 | 空壳 |
-| 5 | system | 10 ms | 系统状态；注册系统、`foc`、`motor` 命令，启动 TIM6 快速中断和 PWM（输出关闭） | 只有命令，不打心跳（运行时长用 `time` 命令看） |
+| 5 | system | 10 ms | 系统状态；注册系统、`foc`、`motor` 命令，初始化 PWM（输出关闭）和 ADC；`FOCDEBUG_FAST_LOOP_ENABLE` = 1 时启动 TIM6 快速中断 | 只有命令，不打心跳（运行时长用 `time` 命令看） |
 | 6 | background | 10 ms | 轮询 console，执行命令 | 已实现 |
 
 不放进任务的部分：
 
-- 20 kHz 电流环和相电流采样在 ADC 中断里跑（优先级 0 或 1），不在任务里。现在由 TIM6 快速中断（`bspfasttick`，优先级 1）代替，跑 focdebug 的测试信号。
+- 20 kHz 电流环和相电流采样在 ADC 中断里跑（优先级 0），不在任务里。TIM6 快速中断（`bspfasttick`，优先级 1）只在 `FOCDEBUG_FAST_LOOP_ENABLE` = 1 时跑 focdebug 的测试信号，默认关闭。
 - 硬件过流在 TIM1 刹车输入上直接关 PWM，safety 任务只做软件保护。
 
 周期和顺序在各任务 `.h` 的 `XXXTASK_PERIOD_MS` 和 `gMainTasks[]` 里改。用 console 的 `task` 命令可以查看每个任务的最长执行时间。
@@ -100,7 +100,7 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 ...
 ```
 
-`foc` 命令：
+`foc` 命令（`foc scope on|off`、`foc step`、`foc flood` 需要 `FOCDEBUG_FAST_LOOP_ENABLE` = 1，默认 0 时这几个命令报错退出；`foc scope` 不带参数总能用，打印丢帧数和队列溢出数）：
 
 | 命令 | 作用 |
 |---|---|
@@ -115,20 +115,20 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 
 | 命令 | 作用 |
 |---|---|
-| `motor` | 打印 PWM 频率、ARR、DTG（死区 ns）、MOE 状态、当前占空比、ADC 开关状态、最近一次的 U、V、W、VBUS 原始值、开机时用 VREFINT 测得的 VDDA，以及最近测得的三相偏置和标准差。首次采样前原始值均为 0 |
+| `motor` | 打印 PWM 频率、ARR、DTG（死区 ns）、MOE 状态、当前占空比、ADC 开关状态、最近一次的 U、V、W、VBUS 原始值、开机时用 VREFINT 测得的 VDDA、最近测得的三相偏置和标准差；offset 生效后还打印三相电流（mA），以及上次查看以来 ADC 中断的平均 / 最长耗时和峰值后多久进中断（打印后清零）。首次采样前原始值均为 0 |
 | `motor pwm on` | 占空比设为 U 50 %、V 25 %、W 75 %，置 MOE，打一行提醒不接电机和母线 |
 | `motor pwm off` | 清 MOE，六路输出回到低电平 |
-| `motor pwm <a> <b> <c>` | 设三相占空比（整数百分比 0–100），不改 MOE |
-| `motor adc on\|off` | 启动或停止 TIM1 触发的 ADC 采样；停止后保留最后一次采样 |
+| `motor pwm <a> <b> <c>` | 设三相占空比（整数百分比 0–100），不改 MOE。ADC 运行时拒绝：那时 CCR 由 ADC 中断写，先 `motor adc off` |
+| `motor adc on\|off` | 启动或停止 TIM1 触发的 ADC 采样；停止后保留最后一次采样。启动前把占空比设为 50 / 25 / 75 %；MOE 开着且占空比不是这组测试值时拒绝启动 |
 | `motor offset` | MOE = 0 时重新采集 U、V、W、VBUS 各 1024 点，必要时启动 ADC。完成后打印三相偏置和标准差，以及 VBUS 的均值和标准差（counts 和换算后的伏特，按实测 VDDA 换算）。测量中打开 PWM 输出或停止 ADC 会中止该次测量 |
 
 第 ④、⑤ 步分别在 11 V、12 V、13 V 下执行 `motor offset` 并记录输出：三相偏置和标准差看第 ④ 步，VBUS 和电源面板读数比较看第 ⑤ 步（相差 < 0.2 V）。测量时 J-Link 不要给板子供电（只连 SWD 数据线）：J-Link 供电会把 +3.3V 顶到约 3.44 V，相电流噪声从约 0.7 LSB 增加到约 4 LSB，VBUS 也读偏。
 
 ### 看实时曲线
 
-推荐用上位机：`cd Upper && .venv/bin/python -m msupper`，选 J-Link 连接即可看到 `theta`、`da`、`db`、`dc` 四条曲线，控制台也能直接发命令，见 [Upper/README.md](../Upper/README.md)。
+推荐用上位机：`cd Upper && .venv/bin/python -m msupper`，选 J-Link 连接即可看到 scope 通道的曲线（`FOCDEBUG_FAST_LOOP_ENABLE` = 1 时是 focdebug 的 `u,i,theta,da,db,dc`；默认 0 时是 ADC 中断送出的通道），控制台也能直接发命令。等一次 20 kHz 抓取并存成 CSV + PNG 用 `msupper.grab`。见 [Upper/README.md](../Upper/README.md)。
 
-也可以用 Ozone（基于内存采样，经 IP J-Link 约 480 Hz）：调试工程在仓库根目录的 [Ozone/](../Ozone/README.md)，打开 `Ozone/motorslim.jdebug`，开始调试会话后，Timeline 的 Data 面板显示 `gFocDebugScope.da` / `.db` / `.dc`（`gFocDebugScope.count` 每 50 µs 加 1）。快速中断里的矢量是 50 Hz，480 Hz 采样每个周期不到 10 个点，看波形用上位机，Ozone 只适合看慢变量。
+也可以用 Ozone（基于内存采样，经 IP J-Link 约 480 Hz）：调试工程在仓库根目录的 [Ozone/](../Ozone/README.md)，打开 `Ozone/motorslim.jdebug`，开始调试会话后，Timeline 的 Data 面板显示 `gFocDebugScope.da` / `.db` / `.dc`（`FOCDEBUG_FAST_LOOP_ENABLE` = 1 时 `gFocDebugScope.count` 每 50 µs 加 1）。快速中断里的矢量是 50 Hz，480 Hz 采样每个周期不到 10 个点，看波形用上位机，Ozone 只适合看慢变量。
 
 抓取（`foc step`）和链路吞吐的命令行测试见 [Upper/README.md](../Upper/README.md) 的 `msupper.bench`。
 

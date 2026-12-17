@@ -342,9 +342,13 @@ static int8_t focDebugScopeStatus(void) {
 
     focDebugCyclesToUs((lRuns != 0U) ? (lSum / lRuns) : 0U, &lAvgUs, &lAvgFrac);
     focDebugCyclesToUs(lMax, &lMaxUs, &lMaxFrac);
-    LOG_I(gFocDebugTag, "scope %s, %lu Hz fast loop avg %lu.%02lu us max %lu.%02lu us over %lu runs",
-          (gFocDebugStreamOn != 0U) ? "on" : "off", (uint32_t)FOCDEBUG_FAST_RATE_HZ,
-          lAvgUs, lAvgFrac, lMaxUs, lMaxFrac, lRuns);
+    if (FOCDEBUG_FAST_LOOP_ENABLE != 0U) {
+        LOG_I(gFocDebugTag, "scope %s, %lu Hz fast loop avg %lu.%02lu us max %lu.%02lu us over %lu runs",
+              (gFocDebugStreamOn != 0U) ? "on" : "off", (uint32_t)FOCDEBUG_FAST_RATE_HZ,
+              lAvgUs, lAvgFrac, lMaxUs, lMaxFrac, lRuns);
+    } else {
+        LOG_I(gFocDebugTag, "scope: fast loop off, the current loop owns the stream and capture");
+    }
     LOG_I(gFocDebugTag, "frames dropped %lu, queue overflow %lu, link free %lu byte",
           scopeGetDropCount(), scopeGetQueueOverflowCount(), scopeGetFreeBytes());
     return CONSOLE_STATUS_OK;
@@ -382,8 +386,8 @@ static int8_t focDebugCapStatus(void) {
     stScopeCaptureInfo lInfo;
 
     scopeCaptureGetInfo(&lInfo);
-    LOG_I(gFocDebugTag, "cap: state %d, id %u, %u samples x %lu ch, uploads %lu, aborts %lu, last %lu ms %lu byte",
-          (int)scopeCaptureGetState(), lInfo.id, lInfo.samples, (uint32_t)FOCDEBUG_SCOPE_CHANNELS,
+    LOG_I(gFocDebugTag, "cap: state %d, id %u, %u samples, uploads %lu, aborts %lu, last %lu ms %lu byte",
+          (int)scopeCaptureGetState(), lInfo.id, lInfo.samples,
           lInfo.uploads, lInfo.aborts, lInfo.lastUploadMs, lInfo.lastUploadBytes);
     return CONSOLE_STATUS_OK;
 }
@@ -400,11 +404,17 @@ static int8_t focDebugConsoleFoc(const char *arguments) {
     if (strcmp(arguments, "vec") == 0) {
         return focDebugVec();
     }
-    if (strcmp(arguments, "step") == 0) {
-        return focDebugStep();
-    }
     if (strcmp(arguments, "cap") == 0) {
         return focDebugCapStatus();
+    }
+    if ((FOCDEBUG_FAST_LOOP_ENABLE == 0U) &&
+        ((strcmp(arguments, "step") == 0) || (strncmp(arguments, "flood", strlen("flood")) == 0) ||
+         (strcmp(arguments, "scope on") == 0) || (strcmp(arguments, "scope off") == 0))) {
+        LOG_W(gFocDebugTag, "fast loop off (FOCDEBUG_FAST_LOOP_ENABLE = 0): the current loop owns the scope");
+        return CONSOLE_STATUS_ERROR;
+    }
+    if (strcmp(arguments, "step") == 0) {
+        return focDebugStep();
     }
     if ((strcmp(arguments, "flood on") == 0) || (strcmp(arguments, "flood off") == 0)) {
         if (gFocDebugFloodOn != 0U) {
@@ -436,7 +446,20 @@ static const stConsoleCommand gFocDebugConsoleCommand = {
 };
 
 /**
-* @brief  : Configure stream and capture, start the fast loop, register "foc".
+* @brief  : Register the "foc" console command.
+* @param  : None
+* @return : FOCDEBUG_OK, or the console status on failure.
+**/
+static int8_t focDebugRegister(void) {
+#if CONSOLE_ENABLE
+    return consoleRegisterCommand(&gFocDebugConsoleCommand);
+#else
+    return FOCDEBUG_OK;
+#endif
+}
+
+/**
+* @brief  : Register "foc"; with the fast loop enabled, also configure the scope and start TIM6.
 * @param  : None
 * @return : FOCDEBUG_OK, or the scope / timer / console status on failure.
 * @note   : Main-loop context, once at boot, after scopeInit().
@@ -446,6 +469,11 @@ int8_t focDebugInit(void) {
     uint32_t lPeriodUs;
     int8_t lRet;
 
+    if (FOCDEBUG_FAST_LOOP_ENABLE == 0U) {
+        /* TIM6 off, scope not configured here: the current loop owns it */
+        gFocDebugStreamOn = 0U;
+        return focDebugRegister();
+    }
     lRet = bspFastTickInit(FOCDEBUG_FAST_RATE_HZ, focDebugFastTick);
     if (lRet != BSPFASTTICK_OK) {
         return lRet;
@@ -464,18 +492,15 @@ int8_t focDebugInit(void) {
         return lRet;
     }
     bspFastTickStart();
-#if CONSOLE_ENABLE
-    return consoleRegisterCommand(&gFocDebugConsoleCommand);
-#else
-    return FOCDEBUG_OK;
-#endif
+    return focDebugRegister();
 }
 
 /**
 * @brief  : Send queued samples, upload captures, fill the link in flood mode.
 * @param  : nowMs Current time (ms).
 * @return : None
-* @note   : Main-loop context, every few ms (comm task).
+* @note   : Main-loop context, every few ms (comm task). Runs the scope whoever
+*           produces the samples; flood is only possible with the fast loop enabled.
 **/
 void focDebugRun(uint32_t nowMs) {
     stScopeCaptureInfo lInfo;
