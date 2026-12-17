@@ -22,6 +22,7 @@
 #include "console.h"
 #include "log.h"
 #include "motorctrl.h"
+#include "scope.h"
 
 static const char *const gMotorDebugTag = "motor";
 static const uint32_t gMotorDebugTestDuty[MOTORDEBUG_PHASES] = {
@@ -171,6 +172,19 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
     } else if (strcmp(arguments, "adc off") == 0) {
         motorCtrlCancelAdcStats();
         bspAdcStop();
+        motorCtrlResetScope();
+    } else if (strcmp(arguments, "cap") == 0) {
+        lRet = motorCtrlRequestCapture();
+        if (lRet == SCOPE_ERR_BUSY) {
+            LOG_W(gMotorDebugTag, "capture or upload in progress");
+            return CONSOLE_STATUS_ERROR;
+        }
+        if (lRet != SCOPE_OK) {
+            LOG_W(gMotorDebugTag, "capture unavailable (%d): requires ADC on and motor scope", lRet);
+            return CONSOLE_STATUS_ERROR;
+        }
+        LOG_I(gMotorDebugTag, "capture armed, %u pre-trigger samples", MOTORCTRL_CAPTURE_PRE);
+        return CONSOLE_STATUS_OK;
     } else if (strcmp(arguments, "offset") == 0) {
         lRet = motorDebugStartOffset();
     } else if (strncmp(arguments, MOTORDEBUG_PWM_PREFIX, MOTORDEBUG_PWM_PREFIX_LEN) == 0) {
@@ -187,7 +201,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "Motor drive: [pwm on | pwm off | pwm <a%> <b%> <c%> | adc on | adc off | offset]", motorDebugConsoleMotor
+    "motor", "Motor drive: [pwm on | pwm off | pwm <a%> <b%> <c%> | adc on | adc off | offset | cap]", motorDebugConsoleMotor
 };
 
 /**

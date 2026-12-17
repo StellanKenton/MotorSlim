@@ -121,6 +121,7 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 | `motor pwm <a> <b> <c>` | 设三相占空比（整数百分比 0–100），不改 MOE。ADC 运行时拒绝：那时 CCR 由 ADC 中断写，先 `motor adc off` |
 | `motor adc on\|off` | 启动或停止 TIM1 触发的 ADC 采样；停止后保留最后一次采样。启动前把占空比设为 50 / 25 / 75 %；MOE 开着且占空比不是这组测试值时拒绝启动 |
 | `motor offset` | MOE = 0 时重新采集 U、V、W、VBUS 各 1024 点，必要时启动 ADC。完成后打印三相偏置和标准差，以及 VBUS 的均值和标准差（counts 和换算后的伏特，按实测 VDDA 换算）。测量中打开 PWM 输出或停止 ADC 会中止该次测量 |
+| `motor cap` | ADC 运行且 `FOCDEBUG_FAST_LOOP_ENABLE` = 0 时，在 ADC 中断里抓一次 1024 点（50 µs/点，触发前 204 点 = 10.2 ms）的 `ia,ib,ic,vbus,theta,ud`；`theta`、`ud` 目前为 0。抓取或上传进行中时拒绝；`motor adc off` 取消未完成的抓取。用 `msupper.grab --command "motor cap"` 接收 |
 
 第 ④、⑤ 步分别在 11 V、12 V、13 V 下执行 `motor offset` 并记录输出：三相偏置和标准差看第 ④ 步，VBUS 和电源面板读数比较看第 ⑤ 步（相差 < 0.2 V）。测量时 J-Link 不要给板子供电（只连 SWD 数据线）：J-Link 供电会把 +3.3V 顶到约 3.44 V，相电流噪声从约 0.7 LSB 增加到约 4 LSB，VBUS 也读偏。
 

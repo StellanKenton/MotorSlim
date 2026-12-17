@@ -19,11 +19,14 @@
 
 #include <math.h>
 #include <stdbool.h>
+#include <string.h>
 #include "stm32g4xx.h"
 
 #include "bsppwm.h"
 #include "bsptick.h"
+#include "focdebug.h"
 #include "log.h"
+#include "scope.h"
 
 /* Main loop publishes a complete calibration with IRQs masked. The ISR owns
    the sample, except that a new calibration invalidates the previous currents. */
@@ -31,6 +34,17 @@ static volatile float gMotorCtrlAmpsPerCount;   /* Set once before arming the AD
 static volatile stFocMathAbc gMotorCtrlOffset;  /* U/V/W means in raw counts */
 static volatile bool gMotorCtrlOffsetValid = false;
 static volatile stMotorCtrlSample gMotorCtrlSample;
+
+/* Only JEOS or the TIM6 test loop may own the scope. The main loop arms
+   first, then posts one request. JEOS consumes it on the first ready beat. */
+static const float gMotorCtrlScales[MOTORCTRL_SCOPE_CHANNELS] = {
+    MOTORCTRL_SCALE_A, MOTORCTRL_SCALE_A, MOTORCTRL_SCALE_A,
+    MOTORCTRL_SCALE_V, MOTORCTRL_SCALE_RAD, MOTORCTRL_SCALE_V
+};
+static volatile float gMotorCtrlVoltsPerCount;  /* VBUS, set before sampling */
+static volatile bool gMotorCtrlCaptureRequest = false;
+static volatile uint32_t gMotorCtrlStreamCount = 0U;  /* Main loop may discard a partial window */
+static float gMotorCtrlStreamSum[MOTORCTRL_SCOPE_CHANNELS];  /* JEOS only */
 
 /* Mean and noise statistics of U/V/W (S1 step 4) and VBUS (S1 step 5) */
 static volatile stMotorCtrlAdcStats gMotorCtrlAdcStats[MOTORCTRL_STATS_CHANNEL_COUNT];   /* Sums, ISR writes until done */
@@ -107,6 +121,55 @@ static void motorCtrlRecordTiming(uint32_t start, uint32_t tim1Cnt, uint32_t tim
 }
 
 /**
+* @brief  : Capture this JEOS sample and queue one stream frame per full window.
+* @param  : vbus Raw bus voltage from the same sequence as the phase currents.
+* @return : None
+* @note   : ISR only. Before the first offset, the phase currents are zero.
+**/
+static void motorCtrlScopeSample(uint16_t vbus) {
+    float lValues[MOTORCTRL_SCOPE_CHANNELS];
+    uint32_t lChannel;
+    uint32_t lCount = gMotorCtrlStreamCount;
+
+    lValues[MOTORCTRL_CH_IA] = gMotorCtrlSample.current.a;
+    lValues[MOTORCTRL_CH_IB] = gMotorCtrlSample.current.b;
+    lValues[MOTORCTRL_CH_IC] = gMotorCtrlSample.current.c;
+    lValues[MOTORCTRL_CH_VBUS] = (float)vbus * gMotorCtrlVoltsPerCount;
+    /* Fixed test duties have no electrical angle or d-axis command yet. */
+    lValues[MOTORCTRL_CH_THETA] = 0.0f;
+    lValues[MOTORCTRL_CH_UD] = 0.0f;
+
+    if (gMotorCtrlCaptureRequest && (scopeCaptureIsReady() != 0U)) {
+        (void)scopeCaptureTrigger();
+        gMotorCtrlCaptureRequest = false;
+    }
+    scopeCaptureSample(lValues);
+
+    /* Overwrite old sums on restart or recalibration. Keep the latest angle
+       across a 2*pi wrap, even when the other channels are averaged. */
+    if (lCount == 0U) {
+        memcpy(gMotorCtrlStreamSum, lValues, sizeof(lValues));
+    } else {
+        gMotorCtrlStreamSum[MOTORCTRL_CH_IA] += lValues[MOTORCTRL_CH_IA];
+        gMotorCtrlStreamSum[MOTORCTRL_CH_IB] += lValues[MOTORCTRL_CH_IB];
+        gMotorCtrlStreamSum[MOTORCTRL_CH_IC] += lValues[MOTORCTRL_CH_IC];
+        gMotorCtrlStreamSum[MOTORCTRL_CH_VBUS] += lValues[MOTORCTRL_CH_VBUS];
+        gMotorCtrlStreamSum[MOTORCTRL_CH_UD] += lValues[MOTORCTRL_CH_UD];
+    }
+    lCount++;
+    if (lCount == MOTORCTRL_STREAM_DECIMATION) {
+        for (lChannel = 0U; lChannel < MOTORCTRL_SCOPE_CHANNELS; lChannel++) {
+            if (lChannel != MOTORCTRL_CH_THETA) {
+                lValues[lChannel] = gMotorCtrlStreamSum[lChannel] * (1.0f / MOTORCTRL_STREAM_DECIMATION);
+            }
+        }
+        (void)scopeQueuePush(lValues);   /* The scope counts queue overflows. */
+        lCount = 0U;
+    }
+    gMotorCtrlStreamCount = lCount;
+}
+
+/**
 * @brief  : Sample the ADC, convert calibrated phase currents and write the test duties.
 * @param  : None
 * @return : None
@@ -137,12 +200,15 @@ static void motorCtrlAdcHandler(void) {
     }
     /* JEOS owns CCR1-3 while sampling, even before the first calibration. MOE stays unchanged. */
     bspPwmSetDuty(MOTORCTRL_TEST_DUTY_U, MOTORCTRL_TEST_DUTY_V, MOTORCTRL_TEST_DUTY_W);
+    if (FOCDEBUG_FAST_LOOP_ENABLE == 0U) {
+        motorCtrlScopeSample(lRaw.vbus);
+    }
     bspAdcDebugPinHigh();
     motorCtrlRecordTiming(lStart, lTim1Cnt, lTim1Down);   /* Last: ends the timed span */
 }
 
 /**
-* @brief  : Compute A/count from the boot VREFINT measurement and register the handler.
+* @brief  : Set up the ADC conversions, scope and JEOS handler before sampling.
 * @param  : None
 * @return : None
 * @note   : Main loop, after bspAdcInit() succeeds and before arming the ADC.
@@ -151,7 +217,53 @@ void motorCtrlInit(void) {
     const float lVddaV = (float)bspAdcGetVddaMv() / MOTORCTRL_MV_PER_V;
 
     gMotorCtrlAmpsPerCount = lVddaV / MOTORCTRL_ADC_FULL_SCALE / (MOTORCTRL_SHUNT_OHM * MOTORCTRL_CURRENT_GAIN);
+    if (FOCDEBUG_FAST_LOOP_ENABLE == 0U) {
+        const uint32_t lPeriodUs = MOTORCTRL_HZ_PER_MHZ / BSPPWM_PERIOD_HZ;
+        int8_t lRet;
+
+        gMotorCtrlVoltsPerCount = lVddaV / MOTORCTRL_ADC_FULL_SCALE * MOTORCTRL_VBUS_DIVIDER;
+        lRet = scopeConfig(MOTORCTRL_SCOPE_NAMES, MOTORCTRL_SCOPE_CHANNELS, lPeriodUs * MOTORCTRL_STREAM_DECIMATION);
+        if (lRet == SCOPE_OK) {
+            lRet = scopeCaptureConfig(MOTORCTRL_SCOPE_NAMES, MOTORCTRL_SCOPE_CHANNELS, lPeriodUs, gMotorCtrlScales);
+        }
+        if (lRet != SCOPE_OK) {
+            LOG_E(gMotorCtrlTag, "scope config failed (%d)", lRet);
+        }
+    }
     bspAdcSetHandler(motorCtrlAdcHandler);
+}
+
+/**
+* @brief  : Arm one capture and let JEOS trigger it after the pre-trigger history.
+* @param  : None
+* @return : SCOPE_OK or a scope error. A busy capture keeps its pending request.
+* @note   : Main loop only. Never start the ADC or change PWM for a capture.
+**/
+int8_t motorCtrlRequestCapture(void) {
+    int8_t lRet;
+
+    if ((FOCDEBUG_FAST_LOOP_ENABLE != 0U) || (bspAdcIsRunning() == 0U)) {
+        return SCOPE_ERR_NOT_READY;
+    }
+    lRet = scopeCaptureArm(MOTORCTRL_CAPTURE_PRE);
+    if (lRet == SCOPE_OK) {
+        gMotorCtrlCaptureRequest = true;
+    }
+    return lRet;
+}
+
+/**
+* @brief  : Discard a partial stream window and cancel an unfinished capture.
+* @param  : None
+* @return : None
+* @note   : Main loop after bspAdcStop(). Completed captures still upload.
+**/
+void motorCtrlResetScope(void) {
+    if (FOCDEBUG_FAST_LOOP_ENABLE == 0U) {
+        gMotorCtrlStreamCount = 0U;
+        gMotorCtrlCaptureRequest = false;
+        scopeCaptureCancel();
+    }
 }
 
 /**
@@ -209,6 +321,7 @@ static bool motorCtrlUpdateAdcStats(void) {
     gMotorCtrlOffset.b = lMeans[1];
     gMotorCtrlOffset.c = lMeans[2];
     gMotorCtrlSample.currentValid = false;
+    gMotorCtrlStreamCount = 0U;   /* Never mix two offsets in a frame. */
     gMotorCtrlOffsetValid = true;   /* Publish last */
     __set_PRIMASK(lPrimask);
     gMotorCtrlStatsProcessed = true;

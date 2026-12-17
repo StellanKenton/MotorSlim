@@ -32,6 +32,21 @@
 #define MOTORCTRL_HZ_PER_MHZ         1000000U
 #define MOTORCTRL_US_FRAC_SCALE      100U       /* Print times in us with 2 decimals */
 
+/* JEOS scope channels in wire order. */
+#define MOTORCTRL_SCOPE_NAMES         "ia,ib,ic,vbus,theta,ud"
+#define MOTORCTRL_SCOPE_CHANNELS      6U
+#define MOTORCTRL_CH_IA               0U
+#define MOTORCTRL_CH_IB               1U
+#define MOTORCTRL_CH_IC               2U
+#define MOTORCTRL_CH_VBUS             3U
+#define MOTORCTRL_CH_THETA            4U
+#define MOTORCTRL_CH_UD               5U
+#define MOTORCTRL_SCALE_A             0.001f    /* A/count */
+#define MOTORCTRL_SCALE_V             0.001f    /* V/count */
+#define MOTORCTRL_SCALE_RAD           0.0002f   /* rad/count */
+#define MOTORCTRL_STREAM_DECIMATION   20U       /* JEOS samples per 1 ms frame */
+#define MOTORCTRL_CAPTURE_PRE         204U      /* 10.2 ms before the trigger */
+
 /* Running sums of one channel, raw ADC counts */
 typedef struct {
     uint32_t sum;           /* Sum of samples, max 1024 x 4095 */
@@ -56,6 +71,9 @@ extern "C" {
 /* Main loop only. Initialize after a successful bspAdcInit(), before sampling. */
 void motorCtrlInit(void);
 stMotorCtrlSample motorCtrlGetSample(void);
+/* Main loop only. Request while sampling, reset after stopping the ADC. */
+int8_t motorCtrlRequestCapture(void);
+void motorCtrlResetScope(void);
 /* Main-loop offset measurement API. Start only with MOE clear. */
 void motorCtrlStartAdcStats(void);
 void motorCtrlCancelAdcStats(void);
