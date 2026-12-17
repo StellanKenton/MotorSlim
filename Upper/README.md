@@ -27,7 +27,7 @@ python3 -m venv .venv
 | 7 | **● 录制** 把收到的数据流边收边写进文件，再点一次停止；断开连接时自动停止并保存 |
 | 8 | 控制台输入命令回车发送（`help`、`foc bench`、`foc scope off`…） |
 
-界面现在只画连续流；20 kHz 触发抓取（`foc step`）用第 2.2 节的命令行工具接收。
+界面现在只画连续流；20 kHz 触发抓取用第 2.3 节的 `msupper.grab` 接收。
 
 没有板子时选 **演示**：本地生成 1 kHz、6 通道的模拟数据，用来看界面。
 
@@ -56,6 +56,8 @@ t, da = rec.t, rec.values[rec.names.index("da")]   # numpy 数组，丢帧处时
 
 `msupper.bench` 不开界面，直接连 J-Link，对 App 的 focdebug 测试信号测 RTT 链路能带多少数据。先关掉界面、Ozone 和其他 J-Link 工具。
 
+**前提**：固件要用 `FOCDEBUG_FAST_LOOP_ENABLE = 1`（[focdebug.h](../App/User/app/motorlib/focdebug.h)）编译，测试信号才在跑；默认是 0，scope 归电流环中断用，这时 `foc step`、`foc flood` 会被拒绝。
+
 ```bash
 .venv/bin/python -m msupper.bench stream  --seconds 20                  # 1 kHz 连续流：帧率、丢帧、校验错误
 .venv/bin/python -m msupper.bench flood   --seconds 10                  # foc flood：链路吞吐上限（KB/s）
@@ -76,6 +78,27 @@ t, da = rec.t, rec.values[rec.names.index("da")]   # numpy 数组，丢帧处时
 
 结论：RTT 足够支撑“1 kHz 连续流 + 20 kHz 触发抓取”，连续流只用了链路的约 16%。
 
+### 2.3 接收一次抓取（命令行）
+
+`msupper.grab` 等一次完整的 20 kHz 抓取，存成 CSV 和 PNG，并打印每个通道的统计。通道名、scale 和触发点都从 CAP_META 帧里取，所以不管哪个模块在抓（focdebug 或电流环）都能用。
+
+```bash
+.venv/bin/python -m msupper.grab --command "motor cap" --out cap_out   # 发命令触发，然后等
+.venv/bin/python -m msupper.grab --timeout 30 --out cap_out             # 只等，由 MCU 自己触发
+```
+
+| 参数 | 说明 |
+|---|---|
+| `--command` | 连上后发给 console 的命令；空 = 只等 |
+| `--timeout` | 等一次完整抓取的最长时间，默认 10 s |
+| `--after` | 收完后再发的命令，默认 `foc scope`（打印 MCU 侧的丢帧和队列溢出）；空 = 不发 |
+| `--out` | 输出目录，存 `capture_<编号>.csv`（`t_ms` + 各通道，t = 0 为触发点）和 `.png`（每通道一格，虚线为触发点） |
+| 公共参数 | `--address`、`--device`、`--elf`、`--poll-ms`，同第 2.2 节 |
+
+打印的统计：每个通道全部点和触发前部分的平均值、标准差、最小、最大；等待期间主机收到的 1 kHz 流帧数、丢帧和校验错误。
+
+MCU 打印的 `frames dropped` 是开机以来的累计值，没人读 RTT 的时候也在涨；判断本次有没有丢帧，看主机侧的丢帧，或者比较前后两次 `foc scope` 的差值。
+
 ## 3. 目录
 
 | 路径 | 内容 |
@@ -84,6 +107,7 @@ t, da = rec.t, rec.values[rec.names.index("da")]   # numpy 数组，丢帧处时
 | `msupper/protocol.py` | 帧编码 / 增量解析（DATA、META、CAP_META、CAP_DATA）、CRC-16/CCITT-FALSE（与固件 `scope.c` 对应） |
 | `msupper/capture.py` | `CaptureAssembler`：把 CAP_META + CAP_DATA 拼成一次抓取（`Capture`，已按 scale 换成物理量，时间以触发点为 0） |
 | `msupper/bench.py` | 命令行链路测试：连续流、吞吐上限、触发抓取（第 2.2 节） |
+| `msupper/grab.py` | 命令行接收一次抓取：CSV、PNG、每通道统计（第 2.3 节） |
 | `msupper/store.py` | 线程安全环形缓冲（容量按时长和内存上限换算）、`seq` 丢帧和 MCU 复位检测、概览包络 |
 | `msupper/recording.py` | 录制文件写入（`Recorder`）和读取（`read_recording`、回放用的 `read_into`） |
 | `msupper/transport.py` | 链路：`RttTransport`（pylink，RTT 上行 1 = scope，上行 0 = 日志，下行 0 = console）、`DemoTransport` |
@@ -94,6 +118,7 @@ t, da = rec.t, rec.values[rec.names.index("da")]   # numpy 数组，丢帧处时
 | `tests/test_protocol.py` | 协议和缓冲的单元测试 |
 | `tests/test_recording.py` | 缓存容量、概览包络、录制读写的单元测试 |
 | `tests/test_capture.py` | 抓取帧编解码和拼装（乱序、缺帧、编号不符）的单元测试 |
+| `tests/test_grab.py` | 抓取统计（全部 / 触发前）和 CSV 写出的单元测试 |
 
 ## 4. 链路规则
 
