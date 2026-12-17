@@ -18,6 +18,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | 快速中断 | TIM6 20 kHz（优先级 1），在 TIM1 触发的 ADC 中断写好之前代替电流环中断，用来搭数据通路和测耗时 |
 | 上位机通信 | USART3（待实现） |
 | 升级 | 不用 Bootloader、不做升级，App 占满 flash，从 0x08000000 运行，用 J-Link 烧录 |
+| BOOT0 选项字节 | PB8 有上拉，`nSWBOOT0` 必须为 0、`nBOOT0` 为 1，否则断电重启进系统 Bootloader。这块板子已经是对的（2026-12-11 读到 `OPTR = 0xFBEFF8AA`），2026-12-15 断电冷启动直接运行 App。App 不在启动时检查或改写；换新板子时先用 J-Link 读一次 `OPTR` |
 
 ## 2. 目录
 
@@ -159,6 +160,4 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 
 ## 7. 待办
 
-| 项目 | 说明 |
-|---|---|
-| BOOT0 选项字节 | PB8 有上拉，需把 `nSWBOOT0` 写成 0、`nBOOT0` 写成 1，否则断电重启进系统 Bootloader。计划由 App 启动时检查并改写 |
+暂无。
