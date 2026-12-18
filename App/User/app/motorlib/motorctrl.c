@@ -250,9 +250,12 @@ static void motorCtrlAdcHandler(void) {
     if (lSample.currentValid) {
         const float lK = gMotorCtrlAmpsPerCount;
 
-        lSample.current.a = ((float)lSample.raw.u - gMotorCtrlOffset.a) * lK;
-        lSample.current.b = ((float)lSample.raw.v - gMotorCtrlOffset.b) * lK;
-        lSample.current.c = ((float)lSample.raw.w - gMotorCtrlOffset.c) * lK;
+        /* Minus: positive phase current (into the motor) flows up through its
+           low-side shunt during the zero vector, so the amplifier reads below
+           the offset. See hardware.md 4.1. */
+        lSample.current.a = -((float)lSample.raw.u - gMotorCtrlOffset.a) * lK;
+        lSample.current.b = -((float)lSample.raw.v - gMotorCtrlOffset.b) * lK;
+        lSample.current.c = -((float)lSample.raw.w - gMotorCtrlOffset.c) * lK;
     } else {
         lSample.current = (stFocMathAbc){0.0f, 0.0f, 0.0f};
     }
