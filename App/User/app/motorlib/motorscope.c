@@ -162,6 +162,9 @@ static inline void motorScopeStream(const float *values) {
 *           so its own beat is the first sample after the trigger).
 **/
 void motorScopeSample(const stMotorCtrlSample *sample) {
+    if (sample == NULL) {
+        return;
+    }
     const float lValues[MOTORSCOPE_CHANNELS] = {
         [MOTORSCOPE_CH_IA] = sample->current.a,
         [MOTORSCOPE_CH_IB] = sample->current.b,

@@ -320,15 +320,23 @@ int8_t bspAdcStart(void) {
 /**
 * @brief  : Disarm the trigger; a sequence already running finishes first.
 * @param  : None
-* @return : None
+* @return : BSPADC_OK, or BSPADC_ERR_STOP if JADSTP is still set after BSPADC_TIMEOUT_US.
 * @note   : Main-loop context.
 **/
-void bspAdcStop(void) {
+int8_t bspAdcStop(void) {
+    const uint32_t lTimeoutCycles = BSPADC_TIMEOUT_US * (BSPADC_CORE_CLOCK_HZ / BSPTICK_US_PER_S);
+    uint32_t lStart;
+
     if (LL_ADC_INJ_IsConversionOngoing(ADC1) != 0U) {
         LL_ADC_INJ_StopConversion(ADC1);
+        lStart = bspTickGetCycles();
         while (LL_ADC_INJ_IsStopConversionOngoing(ADC1) != 0U) {
+            if ((uint32_t)(bspTickGetCycles() - lStart) >= lTimeoutCycles) {
+                return BSPADC_ERR_STOP;
+            }
         }
     }
+    return BSPADC_OK;
 }
 
 /**

@@ -11,6 +11,7 @@
 #ifndef MOTORPROTECT_H
 #define MOTORPROTECT_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "motorctrl.h"
@@ -28,7 +29,7 @@ extern "C" {
 void motorProtectNewSession(void);
 /* JEOS only. */
 uint32_t motorProtectLimits(const stMotorCtrlSample *sample);
-uint32_t motorProtectQualify(uint32_t limits);
+uint32_t motorProtectQualify(uint32_t limits, bool outputOn);   /* UV only while MOE is on */
 void motorProtectReset(void);
 
 #ifdef __cplusplus

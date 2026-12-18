@@ -34,6 +34,7 @@
 #define MOTORCTRL_ERR_FAULT           (-13)     /* FAULT latched: STOP or ADC off refused */
 #define MOTORCTRL_ERR_CLEAR           (-16)     /* Not in FAULT or another request pending */
 #define MOTORCTRL_ERR_FREQUENCY       (-17)     /* Zero or outside the sampled frequency range */
+#define MOTORCTRL_ERR_ADC_STOP        (-18)     /* ADC stop bit did not clear in time */
 
 #define MOTORCTRL_CHARGE_TICKS        200U      /* 10 ms with all low sides on */
 /* HOLD and SPIN share a d-axis voltage command in the open-loop frame. */

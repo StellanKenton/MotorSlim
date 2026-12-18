@@ -34,11 +34,16 @@ void motorProtectNewSession(void) {
 /**
 * @brief  : Check the instantaneous limits, also used to judge a clear request.
 * @param  : sample This JEOS sample.
-* @return : All violations on this sample, MOTORCTRL_FAULT_* bits.
+* @return : All violations on this sample, MOTORCTRL_FAULT_* bits; MOTORCTRL_FAULT_STATE
+*           for a NULL sample, so a bad call trips instead of passing.
 * @note   : JEOS only. Phase currents count only once an offset is published.
 **/
 uint32_t motorProtectLimits(const stMotorCtrlSample *sample) {
     uint32_t lMask = 0U;
+
+    if (sample == NULL) {
+        return MOTORCTRL_FAULT_STATE;
+    }
 
     if (sample->currentValid) {
         if (fabsf(sample->current.a) > MOTORPROTECT_OC_A) {
@@ -73,18 +78,23 @@ static inline bool motorProtectDebounce(uint32_t *ticks, bool violated) {
 /**
 * @brief  : Turn this beat's violations into trip bits.
 * @param  : limits Result of motorProtectLimits() for this beat.
+* @param  : outputOn True in CHARGE and RUN (MOE on). Undervoltage only counts then:
+*           with MOE off nothing is driven, so a low bus has nothing to protect,
+*           and "motor offset" must still work below the running floor.
 * @return : Trip bits; zero when the drive may keep running.
 * @note   : JEOS only, every beat outside FAULT. The first sample of a new session
-*           counts as beat one. No state changes or output writes here.
+*           counts as beat one. Overcurrent and overvoltage count in every state
+*           (a coasting motor can pump the bus through the body diodes). No state
+*           changes or output writes here.
 **/
-uint32_t motorProtectQualify(uint32_t limits) {
-    uint32_t lTrip = limits & MOTORCTRL_FAULT_OC_MASK;
+uint32_t motorProtectQualify(uint32_t limits, bool outputOn) {
+    uint32_t lTrip = limits & (MOTORCTRL_FAULT_OC_MASK | MOTORCTRL_FAULT_STATE);   /* No debounce */
 
     if (gMotorProtectSeenSessionSeq != gMotorProtectSessionSeq) {
         gMotorProtectSeenSessionSeq = gMotorProtectSessionSeq;
         motorProtectReset();
     }
-    if (motorProtectDebounce(&gMotorProtectUvTicks, (limits & MOTORCTRL_FAULT_UV) != 0U)) {
+    if (motorProtectDebounce(&gMotorProtectUvTicks, outputOn && ((limits & MOTORCTRL_FAULT_UV) != 0U))) {
         lTrip |= MOTORCTRL_FAULT_UV;
     }
     if (motorProtectDebounce(&gMotorProtectOvTicks, (limits & MOTORCTRL_FAULT_OV) != 0U)) {

@@ -37,6 +37,7 @@ extern "C" {
 #define BSPADC_ERR_HANDLER              (-4)    /* bspAdcStart() without a handler */
 #define BSPADC_ERR_STATE                (-5)    /* bspAdcInit() not done or failed */
 #define BSPADC_ERR_VREFINT              (-6)    /* VREFINT conversion timed out, or VDDA out of range */
+#define BSPADC_ERR_STOP                 (-7)    /* JADSTP did not clear in time */
 
 /* ADC clock = HCLK / 4: 170 MHz / 4 = 42.5 MHz (datasheet limit 52 MHz) */
 #define BSPADC_CORE_CLOCK_HZ            170000000U
@@ -44,7 +45,7 @@ extern "C" {
 
 #define BSPADC_IRQ_PRIORITY             0U      /* Above TIM6 (1) and the RTT lock (2) */
 #define BSPADC_REGULATOR_WAIT_US        20U     /* tADCVREG_STUP */
-#define BSPADC_TIMEOUT_US               1000U   /* Calibration and ADRDY */
+#define BSPADC_TIMEOUT_US               1000U   /* Calibration, ADRDY and stop */
 #define BSPADC_CALIB_TO_ENABLE_CYCLES   (4U * (BSPADC_CORE_CLOCK_HZ / BSPADC_CLOCK_HZ))   /* 4 ADC clocks */
 
 /* VDDA from VREFINT at init: VDDA = 3.0 V x VREFINT_CAL / VREFINT_DATA. VDDA moves with how
@@ -69,7 +70,7 @@ typedef void (*pfBspAdcHandler)(void);
 int8_t bspAdcInit(void);
 void bspAdcSetHandler(pfBspAdcHandler handler);
 int8_t bspAdcStart(void);
-void bspAdcStop(void);
+int8_t bspAdcStop(void);
 uint8_t bspAdcIsRunning(void);
 void bspAdcReadRaw(stBspAdcRaw *raw);
 uint32_t bspAdcGetVddaMv(void);

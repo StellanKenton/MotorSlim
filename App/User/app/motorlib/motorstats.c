@@ -12,8 +12,10 @@
 #include "motorstats.h"
 
 #include <math.h>
+#include <stddef.h>
 
 #include "log.h"
+#include "stm32g4xx.h"
 
 static const char *const gMotorStatsTag = "motorstats";
 static volatile stMotorStatsSums gMotorStatsSums[MOTORSTATS_CHANNEL_COUNT];
@@ -55,7 +57,7 @@ void motorStatsStop(void) {
 *           sample^2 <= 4095^2 fits uint32; the squared sum needs uint64.
 **/
 void motorStatsAdd(const stBspAdcRaw *raw) {
-    if (gMotorStatsDone) {
+    if ((raw == NULL) || gMotorStatsDone) {
         return;
     }
     const uint32_t lSamples[MOTORSTATS_CHANNEL_COUNT] = {raw->u, raw->v, raw->w, raw->vbus};
@@ -86,19 +88,29 @@ bool motorStatsIsCollecting(void) {
 * @brief  : Compute mean and std of a completed batch.
 * @param  : result Filled only on success.
 * @return : True if a full batch was available.
-* @note   : Main loop only. Variance is computed in integers as
+* @note   : Main loop only. The 64-bit sums are copied with IRQs masked (coderule
+*           6.3), although the done flag already keeps JEOS from writing them.
+*           Variance is computed in integers as
 *           (N x sum(x^2) - sum(x)^2) / N^2, which is exact and never negative; the
 *           float form E[x^2] - mean^2 can be off by about 1 LSB^2 (both terms ~ 4.2e6,
 *           float step 0.5), as large as the variance itself (a few LSB^2).
 **/
 bool motorStatsGetResult(stMotorStatsResult *result) {
+    stMotorStatsSums lSnapshot[MOTORSTATS_CHANNEL_COUNT];
+    uint32_t lPrimask;
     uint32_t lChannel;
 
-    if (!gMotorStatsDone || (gMotorStatsCount != MOTORSTATS_SAMPLE_COUNT)) {
+    if ((result == NULL) || !gMotorStatsDone || (gMotorStatsCount != MOTORSTATS_SAMPLE_COUNT)) {
         return false;
     }
+    lPrimask = __get_PRIMASK();
+    __disable_irq();
     for (lChannel = 0U; lChannel < MOTORSTATS_CHANNEL_COUNT; lChannel++) {
-        const stMotorStatsSums lSums = gMotorStatsSums[lChannel];
+        lSnapshot[lChannel] = gMotorStatsSums[lChannel];
+    }
+    __set_PRIMASK(lPrimask);
+    for (lChannel = 0U; lChannel < MOTORSTATS_CHANNEL_COUNT; lChannel++) {
+        const stMotorStatsSums lSums = lSnapshot[lChannel];
         const uint64_t lSum = lSums.sum;
         const uint64_t lVarianceNumerator =     /* N^2 x variance, max 1024 x 1.7e10 = 1.8e13 */
             MOTORSTATS_SAMPLE_COUNT * lSums.sumSquares - lSum * lSum;
@@ -126,6 +138,9 @@ static unsigned long motorStatsScale(float value) {
 * @note   : Main loop only. Fixed point, because LOG_* has no %f.
 **/
 void motorStatsLog(const stMotorStatsResult *result, float voltsPerCount) {
+    if (result == NULL) {
+        return;
+    }
     static const char lPhaseNames[MOTORSTATS_PHASE_COUNT] = {'U', 'V', 'W'};
     const unsigned long lVbusMean = motorStatsScale(result->mean[MOTORSTATS_CH_VBUS]);
     const unsigned long lVbusStd = motorStatsScale(result->std[MOTORSTATS_CH_VBUS]);

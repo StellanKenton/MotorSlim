@@ -78,6 +78,9 @@ static int8_t motorDebugError(const char *command, int8_t result) {
     case MOTORCTRL_ERR_ADC_START:
         lReason = "ADC start failed";
         break;
+    case MOTORCTRL_ERR_ADC_STOP:
+        lReason = "ADC stop timed out";
+        break;
     case MOTORCTRL_ERR_ADC_OFF:
         lReason = "ADC is off";
         break;
@@ -260,7 +263,10 @@ static const stConsoleCommand gMotorDebugConsoleCommand = {
 * @brief  : Initialize the PWM (outputs off) and ADC (not armed), register "motor".
 * @param  : None
 * @return : MOTORDEBUG_OK or MOTORDEBUG_ERR_* identifying the failed stage.
-* @note   : Main-loop context, once at boot, after the clock is at 170 MHz.
+* @note   : Main-loop context, once at boot, after the clock is at 170 MHz. Stage
+*           codes on purpose, not pass-through: BSPPWM, BSPADC and CONSOLE codes
+*           overlap (-1, -2, ...), so the caller could not tell which init failed.
+*           The driver code itself is logged at the failure.
 **/
 int8_t motorDebugInit(void) {
     const int8_t lPwm = bspPwmInit();

@@ -220,7 +220,8 @@ static inline bool motorCtrlIsActive(eMotorCtrlState state) {
 static void motorCtrlStep(stMotorCtrlSample *sample) {
     const eMotorCtrlRequest lRequest = gMotorCtrlRequest;
     const uint32_t lLimits = motorProtectLimits(sample);
-    const uint32_t lTrip = (gMotorCtrlState == eMOTORCTRL_FAULT) ? 0U : motorProtectQualify(lLimits);
+    const bool lOutputOn = (gMotorCtrlState == eMOTORCTRL_CHARGE) || (gMotorCtrlState == eMOTORCTRL_RUN);
+    const uint32_t lTrip = (gMotorCtrlState == eMOTORCTRL_FAULT) ? 0U : motorProtectQualify(lLimits, lOutputOn);
 
     gMotorCtrlRequest = eMOTORCTRL_REQUEST_NONE;
     if (lTrip != 0U) {
@@ -246,7 +247,8 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
         }
         break;
     case eMOTORCTRL_CALIB:
-        /* Need a sample with the new offset; startup also needs an in-range bus. */
+        /* Need a sample with the new offset. Startup also needs an in-range bus:
+           UV does not trip with MOE off, so a low bus waits here without MOE. */
         if (gMotorCtrlOffsetPublished && sample->currentValid &&
             ((gMotorCtrlStartup == eMOTORCTRL_REQUEST_OFFSET) || (lLimits == 0U))) {
             motorCtrlEnter((gMotorCtrlStartup == eMOTORCTRL_REQUEST_OFFSET) ? eMOTORCTRL_IDLE : eMOTORCTRL_CHARGE);
@@ -372,6 +374,8 @@ static int8_t motorCtrlStartAdc(void) {
     motorProtectNewSession();
     lAdcResult = bspAdcStart();
     if (lAdcResult != BSPADC_OK) {
+        /* Stage code, not pass-through: BSPADC and BSPPWM codes overlap (-1...),
+           so the console could not tell them apart. The driver code is logged. */
         LOG_E(gMotorCtrlTag, "bspAdcStart failed (BSPADC %d)", lAdcResult);
         return MOTORCTRL_ERR_ADC_START;
     }
@@ -396,16 +400,24 @@ int8_t motorCtrlStartSampling(void) {
 * @param  : None
 * @return : MOTORCTRL_OK, MOTORCTRL_ERR_STATE if sampling is required,
 *           MOTORCTRL_ERR_FAULT if the last JEOS tripped during the stop,
+*           MOTORCTRL_ERR_ADC_STOP if the ADC did not stop in time,
 *           or MOTORCTRL_ERR_ADC_START if recovery sampling cannot resume.
 **/
 int8_t motorCtrlStopSampling(void) {
+    int8_t lAdcResult;
+
     if ((gMotorCtrlRequest != eMOTORCTRL_REQUEST_NONE) || (gMotorCtrlState != eMOTORCTRL_IDLE)) {
         return MOTORCTRL_ERR_STATE;
     }
-    /* bspAdcStop() polls the hardware stop bit without a timeout. Do not
-       hold PRIMASK across that wait. A final JEOS can trip after the IDLE
+    /* bspAdcStop() polls the hardware stop bit (bounded by BSPADC_TIMEOUT_US).
+       Do not hold PRIMASK across that wait. A final JEOS can trip after the IDLE
        check, so recheck before canceling capture and resume ADC for recovery. */
-    bspAdcStop();
+    lAdcResult = bspAdcStop();
+    if (lAdcResult != BSPADC_OK) {
+        /* Stage code for the console; the driver code goes to the log. */
+        LOG_E(gMotorCtrlTag, "bspAdcStop failed (BSPADC %d)", lAdcResult);
+        return MOTORCTRL_ERR_ADC_STOP;
+    }
     if (gMotorCtrlState == eMOTORCTRL_FAULT) {
         const int8_t lRet = motorCtrlStartAdc();
 
@@ -508,10 +520,13 @@ int8_t motorCtrlRequestStop(void) {
 * @return : MOTORCTRL_OK, MOTORCTRL_ERR_ADC_OFF or MOTORSCOPE_ERR_*.
 **/
 int8_t motorCtrlRequestCapture(void) {
+    int8_t lResult;
+
     if (bspAdcIsRunning() == 0U) {
         return MOTORCTRL_ERR_ADC_OFF;
     }
-    return motorScopeRequestCapture();
+    lResult = motorScopeRequestCapture();
+    return (lResult == MOTORSCOPE_OK) ? MOTORCTRL_OK : lResult;
 }
 
 /**

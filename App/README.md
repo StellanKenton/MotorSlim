@@ -113,17 +113,17 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 
 `motor` 命令（S1 第 ⑧ 步起由状态机管理）。ADC 运行时，状态、MOE 和 CCR1–3 只由 ADC 中断改，主循环（console、SW1）只提交请求，中断在下一拍处理。状态：IDLE → CALIB（测 offset，MOE = 0，CCR 预置 0）→ CHARGE（CCR = 0、MOE = 1，200 拍 = 10 ms 给自举电容充电）→ RUN；任何状态下保护跳闸都进 FAULT。RUN 做什么由启动请求决定：`motor hold` 输出静止电压矢量，到时自动回 IDLE；`motor spin` 输出旋转电压矢量，直到 `motor stop` 或保护跳闸；`motor start` 不写 CCR，保持 CALIB 时预置的 0（三相下管全开，零电压），直到 `motor stop`。原来 RUN 固定输出的 50 / 25 / 75 % 测试占空比已删除：接上电机时它会产生约 1.2 A 的直流。
 
-保护（ADC 中断里每拍判断）：offset 生效后任一相 |i| > 1.8 A 当拍跳闸；VBUS < 11.5 V 或 > 17 V 连续 20 拍（1 ms）跳闸。跳闸那一拍清 MOE、不写 CCR、记录故障位和当拍采样、触发一次抓取（`scopeCaptureTriggerNow()`）。FAULT 只能人工清除：`motor clear` 或按 SW1（PC10，高有效，主循环 20 ms 消抖）。清除请求由中断按当拍的瞬时值判断，仍越限就拒绝并打印原因；清除后回到 IDLE，不自动重新启动。阈值见 `motorprotect.h`，欠压阈值的来历见 [hardware.md](../Shared/Docum/hardware.md) 第 5 节。
+保护（ADC 中断里每拍判断，FAULT 以外的所有状态）：offset 生效后任一相 |i| > 1.8 A 当拍跳闸；VBUS > 17 V 连续 20 拍（1 ms）跳闸；VBUS < 11.5 V 连续 20 拍跳闸**只在 MOE 打开时（CHARGE、RUN）**判断：MOE 关着时没有输出可保护，`motor offset` 在 11 V 也要能测。过压在 IDLE 也判，因为电机滑行时会经体二极管给母线充电。跳闸那一拍清 MOE、不写 CCR、记录故障位和当拍采样、触发一次抓取（`scopeCaptureTriggerNow()`）。FAULT 只能人工清除：`motor clear` 或按 SW1（PC10，高有效，主循环 20 ms 消抖）。清除请求由中断按当拍的瞬时值判断，仍越限就拒绝并打印原因；清除后回到 IDLE，不自动重新启动。阈值见 `motorprotect.h`，欠压阈值的来历见 [hardware.md](../Shared/Docum/hardware.md) 第 5 节。
 
 | 命令 | 作用 |
 |---|---|
 | `motor` | 打印状态和故障位（有过跳闸时还打印最后一次跳闸的 VBUS、三相电流和抓取是否触发）、PWM 频率、ARR、DTG（死区 ns）、MOE、当前占空比（从 CCR 读回）、ADC 开关、最近一次 U、V、W、VBUS 原始值和 VBUS 伏特数、开机时用 VREFINT 测得的 VDDA、最近测得的三相偏置和标准差；offset 生效后还打印三相电流（mA），以及上次查看以来 ADC 中断的平均 / 最长耗时和峰值后多久进中断（打印后清零）。首次采样前原始值均为 0 |
-| `motor start` | 必要时启动 ADC，然后 CALIB → CHARGE → RUN。RUN 保持零占空比（下管全开）直到 `motor stop`。只在 IDLE 且没有挂起请求时接受；VBUS 越限时停在 CALIB，不开 MOE |
+| `motor start` | 必要时启动 ADC，然后 CALIB → CHARGE → RUN。RUN 保持零占空比（下管全开）直到 `motor stop`。只在 IDLE 且没有挂起请求时接受；CALIB 结束时 VBUS 不在 11.5–17 V 内就停在 CALIB、不开 MOE（欠压在 MOE 关时不跳闸，用 `motor stop` 退出）；过压持续 1 ms 照常跳 FAULT |
 | `motor hold [deg]` | S1 第 ⑨ 步静止电压矢量。和 `motor start` 一样经 CALIB → CHARGE 进 RUN，然后每拍以 θ = deg（电角度，整数，−360 到 360，省略为 0）、ud = 1 V、uq = 0 做逆 Park + SVPWM（vdc 用当拍实测 VBUS）写 CCR，1 s（20000 拍）后自动回 IDLE、关 MOE。第一次写 CCR 的那一拍触发抓取，t = 0 那个点是加电压前采的：新 CCR 在下一个谷底才装入，电压比 t = 0 晚 25 µs。抓取忙时不顺延，主循环打印 `hold capture rejected`。电压和时长见 `motorctrl.h` 的 `MOTORCTRL_OPEN_LOOP_*` 和 `MOTORCTRL_HOLD_SECONDS`；用 `msupper.grab --command "motor hold 0"` 接收抓取 |
 | `motor spin <Hz>` | 从 IDLE 经 CALIB、CHARGE 进入 RUN，ud = 1 V，uq = 0。电频率从零按 5 Hz/s 爬升到目标后保持。支持正负十进制数，最多三位小数，负数反转。例如 `motor spin 5`、`motor spin -2.5`。运行中换向或改速先发 `motor stop`。拒绝 0 Hz 和绝对值达到采样率一半的输入。开环给定频率不代表转子实测转速 |
 | `motor stop` | 中止 CALIB / CHARGE / RUN，下一拍直接清 MOE，回到 IDLE，不做减速。FAULT 时拒绝（输出已经关了，用 `motor clear`） |
 | `motor clear` | 在 FAULT 时请求清除，结果由主循环打印（`fault cleared to IDLE` 或拒绝原因） |
-| `motor adc on\|off` | 启动或停止 TIM1 触发的 ADC 采样。`off` 只在 IDLE 且没有挂起请求时接受；停的那一拍恰好跳闸时会重新启动 ADC 并拒绝（FAULT 后还要靠中断抓波形和判断清除条件） |
+| `motor adc on\|off` | 启动或停止 TIM1 触发的 ADC 采样。`off` 只在 IDLE 且没有挂起请求时接受，等 ADC 停止最多 1 ms（超时报 `ADC stop timed out`）；停的那一拍恰好跳闸时会重新启动 ADC 并拒绝（FAULT 后还要靠中断抓波形和判断清除条件） |
 | `motor offset` | 只做 CALIB：MOE = 0 时采 U、V、W、VBUS 各 1024 点，完成后回到 IDLE，打印三相偏置和标准差、VBUS 的均值和标准差（counts 和按实测 VDDA 换算的伏特）。只在 IDLE 时接受 |
 | `motor cap` | ADC 运行且 `FOCDEBUG_FAST_LOOP_ENABLE` = 0 时，手动触发一次 1024 点（50 µs/点，触发前 204 点 = 10.2 ms）的 `ia,ib,ic,vbus,theta,ud`；`theta`、`ud` 在 `motor hold` 和 `motor spin` 的 RUN 里是命令值，其他时候为 0。抓取一直 armed，触发前历史还没写满时等写满再触发；已有手动请求、正在抓或正在上传时拒绝。用 `msupper.grab --command "motor cap"` 接收；跳闸自动触发的抓取也按同样方式上传 |
 
