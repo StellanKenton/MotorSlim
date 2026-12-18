@@ -13,6 +13,7 @@
 
 #include "bsptick.h"
 #include "focdebug.h"
+#include "motorctrl.h"
 
 /**
 * @brief  : Prepare the comm task before it is registered.
@@ -33,6 +34,7 @@ int8_t commTaskInit(void) {
 void commTaskRun(void) {
     /* Host scope: 1 kHz stream and capture upload over RTT */
     focDebugRun(bspTickGetMs());
+    motorCtrlServiceCapture();
     /* Not implemented yet: USART3 driver, frame parser, telemetry. */
 }
 

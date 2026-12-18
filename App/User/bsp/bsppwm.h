@@ -50,6 +50,8 @@ extern "C" {
    5.9 ns before the peak; TRGO2 = OC4REF, the ADC starts on its rising edge */
 #define BSPPWM_ADC_TRIGGER_COMPARE      (BSPPWM_ARR - 1U)
 
+#define BSPPWM_PHASE_COUNT              3U
+#define BSPPWM_PERCENT                  100U
 #define BSPPWM_DUTY_MIN                 0.0f
 #define BSPPWM_DUTY_MAX                 1.0f
 #define BSPPWM_ROUND_HALF               0.5f
@@ -63,6 +65,7 @@ typedef struct {
 
 int8_t bspPwmInit(void);
 void bspPwmSetDuty(float da, float db, float dc);
+void bspPwmGetDutyPercent(uint32_t duty[BSPPWM_PHASE_COUNT]);
 void bspPwmOutputEnable(void);
 void bspPwmOutputDisable(void);
 uint8_t bspPwmIsOutputEnabled(void);

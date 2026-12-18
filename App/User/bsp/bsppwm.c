@@ -16,6 +16,7 @@
 ***********************************************************************************/
 #include "bsppwm.h"
 
+#include <stddef.h>
 #include "stm32g4xx.h"
 #include "stm32g4xx_ll_bus.h"
 #include "stm32g4xx_ll_gpio.h"
@@ -168,6 +169,28 @@ void bspPwmSetDuty(float da, float db, float dc) {
     LL_TIM_OC_SetCompareCH1(TIM1, bspPwmDutyToCompare(da));
     LL_TIM_OC_SetCompareCH2(TIM1, bspPwmDutyToCompare(db));
     LL_TIM_OC_SetCompareCH3(TIM1, bspPwmDutyToCompare(dc));
+}
+
+/**
+* @brief  : Snapshot all three programmed compares as rounded percentages.
+* @param  : duty Destination for U, V and W.
+* @return : None
+* @note   : Main loop only. JEOS must not update CCRs midway through the copy.
+**/
+void bspPwmGetDutyPercent(uint32_t duty[BSPPWM_PHASE_COUNT]) {
+    uint32_t lPrimask = __get_PRIMASK();
+
+    if (duty == NULL) {
+        return;
+    }
+    __disable_irq();
+    duty[0] = LL_TIM_OC_GetCompareCH1(TIM1);
+    duty[1] = LL_TIM_OC_GetCompareCH2(TIM1);
+    duty[2] = LL_TIM_OC_GetCompareCH3(TIM1);
+    __set_PRIMASK(lPrimask);
+    for (uint32_t lIndex = 0U; lIndex < BSPPWM_PHASE_COUNT; lIndex++) {
+        duty[lIndex] = (duty[lIndex] * BSPPWM_PERCENT + BSPPWM_ARR / 2U) / BSPPWM_ARR;
+    }
 }
 
 /**

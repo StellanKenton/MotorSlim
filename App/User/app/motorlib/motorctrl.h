@@ -25,7 +25,8 @@
 /* vbus = adc x VDDA / 4096 x 26 (R45 75k / R46 3k, Shared/Docum/hardware.md 4.2);
    VDDA is measured from VREFINT by bspAdcInit() */
 #define MOTORCTRL_ADC_FULL_SCALE     4096.0f
-#define MOTORCTRL_MV_PER_V           1000.0f
+#define MOTORCTRL_MV_PER_V           1000UL
+#define MOTORCTRL_MA_PER_A           1000UL
 #define MOTORCTRL_SHUNT_OHM          0.005f
 #define MOTORCTRL_CURRENT_GAIN       7.333f
 #define MOTORCTRL_VBUS_DIVIDER       26.0f
@@ -47,13 +48,51 @@
 #define MOTORCTRL_STREAM_DECIMATION   20U       /* JEOS samples per 1 ms frame */
 #define MOTORCTRL_CAPTURE_PRE         204U      /* 10.2 ms before the trigger */
 
+#define MOTORCTRL_OK                  1
+#define MOTORCTRL_ERR_STATE           (-10)     /* Not IDLE or another request pending */
+#define MOTORCTRL_ERR_ADC_START       (-11)
+#define MOTORCTRL_ERR_ADC_OFF         (-12)
+#define MOTORCTRL_ERR_FAULT           (-13)     /* STOP cannot acknowledge a latched fault */
+#define MOTORCTRL_ERR_CAPTURE_BUSY    (-14)
+#define MOTORCTRL_ERR_CAPTURE_OFF     (-15)
+#define MOTORCTRL_ERR_CLEAR           (-16)     /* Not in FAULT or another request pending */
+#define MOTORCTRL_OC_A                1.8f
+#define MOTORCTRL_UV_V                11.5f
+#define MOTORCTRL_OV_V                17.0f
+#define MOTORCTRL_VBUS_TICKS          20U       /* 1 ms continuously outside one limit */
+#define MOTORCTRL_CHARGE_TICKS        200U      /* 10 ms with all low sides on */
+
+#define MOTORCTRL_FAULT_OC_U          (1U << 0U)
+#define MOTORCTRL_FAULT_OC_V          (1U << 1U)
+#define MOTORCTRL_FAULT_OC_W          (1U << 2U)
+#define MOTORCTRL_FAULT_UV            (1U << 3U)
+#define MOTORCTRL_FAULT_OV            (1U << 4U)
+#define MOTORCTRL_FAULT_STATE         (1U << 5U)    /* Invalid control state */
+#define MOTORCTRL_FAULT_OC_MASK       (MOTORCTRL_FAULT_OC_U | MOTORCTRL_FAULT_OC_V | MOTORCTRL_FAULT_OC_W)
+
+typedef enum {
+    eMOTORCTRL_IDLE = 0,
+    eMOTORCTRL_CALIB,
+    eMOTORCTRL_CHARGE,
+    eMOTORCTRL_RUN,
+    eMOTORCTRL_FAULT
+} eMotorCtrlState;
+
+typedef enum {
+    eMOTORCTRL_REQUEST_NONE = 0,
+    eMOTORCTRL_REQUEST_OFFSET,
+    eMOTORCTRL_REQUEST_START,
+    eMOTORCTRL_REQUEST_STOP,
+    eMOTORCTRL_REQUEST_CLEAR
+} eMotorCtrlRequest;
+
 /* Running sums of one channel, raw ADC counts */
 typedef struct {
     uint32_t sum;           /* Sum of samples, max 1024 x 4095 */
     uint64_t sumSquares;    /* Sum of squared samples, max 1024 x 4095^2 = 1.7e10 */
 } stMotorCtrlAdcStats;
 
-/* Fixed S1 timing pattern, shared with "motor pwm on". */
+/* Fixed S1 timing pattern in RUN. */
 #define MOTORCTRL_TEST_DUTY_U         0.50f
 #define MOTORCTRL_TEST_DUTY_V         0.25f
 #define MOTORCTRL_TEST_DUTY_W         0.75f
@@ -61,8 +100,15 @@ typedef struct {
 typedef struct {
     stBspAdcRaw raw;
     stFocMathAbc current;   /* Phase U/V/W in A */
+    float vbus;             /* Bus voltage in V */
     bool currentValid;      /* First JEOS after offset publication has run */
 } stMotorCtrlSample;
+
+typedef struct {
+    uint32_t mask;
+    stMotorCtrlSample sample;
+    int8_t captureResult;
+} stMotorCtrlFault;
 
 #ifdef __cplusplus
 extern "C" {
@@ -71,13 +117,17 @@ extern "C" {
 /* Main loop only. Initialize after a successful bspAdcInit(), before sampling. */
 void motorCtrlInit(void);
 stMotorCtrlSample motorCtrlGetSample(void);
-/* Main loop only. Request while sampling, reset after stopping the ADC. */
+/* Main loop only. All commands return MOTORCTRL_OK or MOTORCTRL_ERR_*.
+   JEOS owns state changes, MOE and CCR while sampling. */
+int8_t motorCtrlStartSampling(void);
+int8_t motorCtrlStopSampling(void);
+int8_t motorCtrlRequestStart(bool runAfterCalib);
+int8_t motorCtrlRequestStop(void);
+int8_t motorCtrlRequestClear(void);
 int8_t motorCtrlRequestCapture(void);
-void motorCtrlResetScope(void);
-/* Main-loop offset measurement API. Start only with MOE clear. */
-void motorCtrlStartAdcStats(void);
-void motorCtrlCancelAdcStats(void);
-void motorCtrlReportAdcStats(void);
+void motorCtrlServiceCapture(void);     /* Comm task, after the upload service */
+void motorCtrlRun(void);                /* Periodic service, including deferred logs */
+void motorCtrlPrintState(void);
 void motorCtrlPrintAdcStats(void);
 void motorCtrlPrintTiming(void);        /* Handler timing since the last call (S1 step 6) */
 

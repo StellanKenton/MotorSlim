@@ -13,14 +13,42 @@
 ***********************************************************************************/
 #include "systemtask.h"
 
+#include "bspbutton.h"
+#include "bsptick.h"
 #include "console.h"
 #include "focdebug.h"
 #include "log.h"
+#include "motorctrl.h"
 #include "motordebug.h"
 #include "sysdebug.h"
-#include "motorctrl.h"
 
 static const char *const gSystemTaskTag = "system";
+static bool gSystemMotorReady;
+static bool gSystemSw1Raw;
+static bool gSystemSw1Stable;
+static uint32_t gSystemSw1ChangedMs;
+
+/**
+* @brief  : Debounce both edges and request one clear per stable press.
+* @param  : None
+* @return : None
+* @note   : Main loop. A held key at boot needs a release before the first press.
+**/
+static void systemTaskPollSw1(void) {
+    const bool lPressed = bspButtonSw1Pressed();
+    const uint32_t lNow = bspTickGetMs();
+
+    if (lPressed != gSystemSw1Raw) {
+        gSystemSw1Raw = lPressed;
+        gSystemSw1ChangedMs = lNow;
+    } else if ((lPressed != gSystemSw1Stable) &&
+               ((uint32_t)(lNow - gSystemSw1ChangedMs) >= SYSTEMTASK_SW1_DEBOUNCE_MS)) {
+        gSystemSw1Stable = lPressed;
+        if (lPressed) {
+            (void)motorCtrlRequestClear();  /* Ignore presses outside FAULT. */
+        }
+    }
+}
 
 /**
 * @brief  : Register the system, foc and motor console commands, start the foc
@@ -48,6 +76,10 @@ int8_t systemTaskInit(void) {
         LOG_E(gSystemTaskTag, "motor debug init failed (%d), PWM not started", lRet);
     } else {
         motorCtrlInit();
+        bspButtonInit();
+        gSystemSw1Raw = bspButtonSw1Pressed();
+        gSystemSw1Stable = gSystemSw1Raw;
+        gSystemMotorReady = true;
     }
     return SYSTEMTASK_OK;
 }
@@ -59,7 +91,10 @@ int8_t systemTaskInit(void) {
 * @note   : Main-loop context only; must return quickly and never block.
 **/
 void systemTaskRun(void) {
-    motorCtrlReportAdcStats();
+    if (gSystemMotorReady) {
+        motorCtrlRun();
+        systemTaskPollSw1();
+    }
 }
 
 /**************************End of file********************************/

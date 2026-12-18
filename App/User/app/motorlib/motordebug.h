@@ -1,10 +1,8 @@
 /************************************************************************************
 * @file     : motordebug.h
 * @brief    : "motor" console command for bring-up of the motor drive.
-* @details  : S1 step 2: initializes the TIM1 PWM (outputs off) and lets the
-*             console switch MOE and set fixed duties, so the six driver inputs
-*             can be checked on the scope with no motor and no bus voltage.
-*             Later S1 steps add their sub-commands here.
+* @details  : Main-loop commands for protected startup, stop, fault recovery,
+*             ADC sampling, offset calibration and scope capture.
 * @author   : Stellan
 * @date     : 2026-12-15
 * @version  :
@@ -21,12 +19,9 @@ extern "C" {
 
 #define MOTORDEBUG_OK                   1
 
-#define MOTORDEBUG_MA_PER_A             1000.0f
-#define MOTORDEBUG_PERCENT              100U
-#define MOTORDEBUG_PHASES               3U
-#define MOTORDEBUG_DECIMAL_BASE         10
-#define MOTORDEBUG_PWM_PREFIX           "pwm "
-#define MOTORDEBUG_PWM_PREFIX_LEN       4U      /* strlen(MOTORDEBUG_PWM_PREFIX) */
+#define MOTORDEBUG_ERR_PWM              (-20)
+#define MOTORDEBUG_ERR_ADC              (-21)
+#define MOTORDEBUG_ERR_CONSOLE          (-22)
 
 int8_t motorDebugInit(void);
 

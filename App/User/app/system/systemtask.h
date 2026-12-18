@@ -18,6 +18,7 @@ extern "C" {
 #endif
 
 #define SYSTEMTASK_PERIOD_MS            10U
+#define SYSTEMTASK_SW1_DEBOUNCE_MS      20U
 
 #define SYSTEMTASK_OK                   1
 

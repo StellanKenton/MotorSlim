@@ -80,7 +80,7 @@ static uint32_t gScopeCapPeriodUs = 0U;
 static float gScopeCapScales[SCOPE_MAX_CHANNELS];
 static float gScopeCapInvScales[SCOPE_MAX_CHANNELS];
 static uint16_t gScopeCapSamples = 0U;
-static uint16_t gScopeCapPre = 0U;
+static volatile uint16_t gScopeCapPre = 0U;
 /* Owner: the ISR while ARMED / TRIGGERED, the main loop otherwise */
 static volatile eScopeCaptureState gScopeCapState = eSCOPE_CAPTURE_IDLE;
 static volatile uint16_t gScopeCapWrite = 0U;
@@ -578,6 +578,19 @@ int8_t scopeCaptureTrigger(void) {
     gScopeCapPost = (uint16_t)(gScopeCapSamples - gScopeCapPre);
     gScopeCapState = eSCOPE_CAPTURE_TRIGGERED;
     return SCOPE_OK;
+}
+
+/**
+* @brief  : Trigger on this exact sample even if the ring is still warming up.
+* @param  : None
+* @return : As for scopeCaptureTrigger(). A busy capture is left untouched.
+* @note   : Producer ISR only. CAP_META reports the actual history length.
+**/
+int8_t scopeCaptureTriggerNow(void) {
+    if ((gScopeCapState == eSCOPE_CAPTURE_ARMED) && (gScopeCapFilled < gScopeCapPre)) {
+        gScopeCapPre = gScopeCapFilled;
+    }
+    return scopeCaptureTrigger();
 }
 
 /**

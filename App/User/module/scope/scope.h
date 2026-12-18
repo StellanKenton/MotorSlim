@@ -106,6 +106,7 @@ int8_t scopeCaptureArm(uint16_t preSamples);
 void scopeCaptureCancel(void);
 uint8_t scopeCaptureIsReady(void);
 int8_t scopeCaptureTrigger(void);
+int8_t scopeCaptureTriggerNow(void);
 void scopeCaptureSample(const float *values);
 eScopeCaptureState scopeCaptureGetState(void);
 void scopeCaptureGetInfo(stScopeCaptureInfo *info);
