@@ -52,7 +52,7 @@
 #define MOTORCTRL_ERR_STATE           (-10)     /* Not IDLE or another request pending */
 #define MOTORCTRL_ERR_ADC_START       (-11)
 #define MOTORCTRL_ERR_ADC_OFF         (-12)
-#define MOTORCTRL_ERR_FAULT           (-13)     /* STOP cannot acknowledge a latched fault */
+#define MOTORCTRL_ERR_FAULT           (-13)     /* FAULT latched: STOP or ADC off refused */
 #define MOTORCTRL_ERR_CAPTURE_BUSY    (-14)
 #define MOTORCTRL_ERR_CAPTURE_OFF     (-15)
 #define MOTORCTRL_ERR_CLEAR           (-16)     /* Not in FAULT or another request pending */

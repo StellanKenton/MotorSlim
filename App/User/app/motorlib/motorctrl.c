@@ -32,7 +32,7 @@
    one request; JEOS consumes it once, including on a rejection or trip. */
 static volatile eMotorCtrlState gMotorCtrlState = eMOTORCTRL_IDLE;
 static volatile eMotorCtrlRequest gMotorCtrlRequest = eMOTORCTRL_REQUEST_NONE;
-static eMotorCtrlState gMotorCtrlAfterCalib;
+static bool gMotorCtrlRunAfterCalib;   /* CALIB exits to CHARGE, else IDLE */
 static uint32_t gMotorCtrlChargeTicks;
 
 /* Main marks each new sampling session before arming the ADC. JEOS alone
@@ -285,14 +285,14 @@ static void motorCtrlTrip(uint32_t mask) {
 
 /**
 * @brief  : Start a new batch with MOE off and preload zero well before CHARGE.
-* @param  : nextState IDLE for offset only, CHARGE for startup.
+* @param  : runAfterCalib False for offset only, true for startup.
 * @return : None
 * @note   : JEOS only. Keep the previous offset active until the new one is published.
 **/
-static void motorCtrlBeginCalib(eMotorCtrlState nextState) {
+static void motorCtrlBeginCalib(bool runAfterCalib) {
     bspPwmOutputDisable();
     bspPwmSetDuty(0.0f, 0.0f, 0.0f);
-    gMotorCtrlAfterCalib = nextState;
+    gMotorCtrlRunAfterCalib = runAfterCalib;
     gMotorCtrlStatsCount = 0U;
     for (uint32_t lChannel = 0U; lChannel < MOTORCTRL_STATS_CHANNEL_COUNT; lChannel++) {
         gMotorCtrlAdcStats[lChannel].sum = 0U;
@@ -334,9 +334,9 @@ static void motorCtrlStep(void) {
     switch (gMotorCtrlState) {
     case eMOTORCTRL_IDLE:
         if (lRequest == eMOTORCTRL_REQUEST_START) {
-            motorCtrlBeginCalib(eMOTORCTRL_CHARGE);
+            motorCtrlBeginCalib(true);
         } else if (lRequest == eMOTORCTRL_REQUEST_OFFSET) {
-            motorCtrlBeginCalib(eMOTORCTRL_IDLE);
+            motorCtrlBeginCalib(false);
         }
         break;
     case eMOTORCTRL_CALIB:
@@ -344,17 +344,15 @@ static void motorCtrlStep(void) {
             motorCtrlStop();
             break;
         }
-        if ((gMotorCtrlAfterCalib != eMOTORCTRL_IDLE) && (gMotorCtrlAfterCalib != eMOTORCTRL_CHARGE)) {
-            motorCtrlTrip(MOTORCTRL_FAULT_STATE);
-            return;
-        }
         /* Require a sample with the new offsets and an in-range bus before enabling MOE. */
         if (gMotorCtrlStatsProcessed && gMotorCtrlSample.currentValid &&
-            ((gMotorCtrlAfterCalib == eMOTORCTRL_IDLE) || (lLimits == 0U))) {
-            gMotorCtrlState = gMotorCtrlAfterCalib;
-            if (gMotorCtrlState == eMOTORCTRL_CHARGE) {
+            (!gMotorCtrlRunAfterCalib || (lLimits == 0U))) {
+            if (gMotorCtrlRunAfterCalib) {
+                gMotorCtrlState = eMOTORCTRL_CHARGE;
                 gMotorCtrlChargeTicks = MOTORCTRL_CHARGE_TICKS;
                 bspPwmOutputEnable();
+            } else {
+                gMotorCtrlState = eMOTORCTRL_IDLE;
             }
         }
         break;
@@ -523,6 +521,7 @@ int8_t motorCtrlStartSampling(void) {
 * @brief  : Keep JEOS running through startup, drive and fault recovery.
 * @param  : None
 * @return : MOTORCTRL_OK, MOTORCTRL_ERR_STATE if sampling is required,
+*           MOTORCTRL_ERR_FAULT if the last JEOS tripped during the stop,
 *           or MOTORCTRL_ERR_ADC_START if recovery sampling cannot resume.
 **/
 int8_t motorCtrlStopSampling(void) {
@@ -536,7 +535,7 @@ int8_t motorCtrlStopSampling(void) {
     if (gMotorCtrlState == eMOTORCTRL_FAULT) {
         const int8_t lRet = motorCtrlStartAdc();
 
-        return (lRet == MOTORCTRL_OK) ? MOTORCTRL_ERR_STATE : lRet;
+        return (lRet == MOTORCTRL_OK) ? MOTORCTRL_ERR_FAULT : lRet;
     }
     if (FOCDEBUG_FAST_LOOP_ENABLE == 0U) {
         gMotorCtrlStreamCount = 0U;
