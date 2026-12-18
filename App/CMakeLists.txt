@@ -79,6 +79,10 @@ set(USER_SOURCES
     ${USER_DIR}/app/motorlib/focmath.c
     ${USER_DIR}/app/motorlib/motorctrl.c
     ${USER_DIR}/app/motorlib/motordebug.c
+    ${USER_DIR}/app/motorlib/motorprotect.c
+    ${USER_DIR}/app/motorlib/motorscope.c
+    ${USER_DIR}/app/motorlib/motorstats.c
+    ${USER_DIR}/app/motorlib/motortiming.c
     ${USER_DIR}/app/safety/safetytask.c
     ${USER_DIR}/app/sensor/sensortask.c
     ${USER_DIR}/app/system/systemtask.c

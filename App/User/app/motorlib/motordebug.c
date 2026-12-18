@@ -17,6 +17,8 @@
 #include "console.h"
 #include "log.h"
 #include "motorctrl.h"
+#include "motorscope.h"
+#include "motortiming.h"
 
 static const char *const gMotorDebugTag = "motor";
 
@@ -51,14 +53,14 @@ static int8_t motorDebugStatus(void) {
               (long)(lSample.current.b * MOTORCTRL_MA_PER_A),
               (long)(lSample.current.c * MOTORCTRL_MA_PER_A));
     }
-    motorCtrlPrintTiming();
+    motorTimingPrint();
     return CONSOLE_STATUS_OK;
 }
 
 /**
 * @brief  : Translate a motor command failure into a console error.
 * @param  : command Subcommand typed by the user.
-* @param  : result MOTORCTRL_ERR_* code.
+* @param  : result MOTORCTRL_ERR_* or MOTORSCOPE_ERR_* code.
 * @return : CONSOLE_STATUS_ERROR.
 **/
 static int8_t motorDebugError(const char *command, int8_t result) {
@@ -77,10 +79,10 @@ static int8_t motorDebugError(const char *command, int8_t result) {
     case MOTORCTRL_ERR_FAULT:
         lReason = "FAULT latched, outputs already off";
         break;
-    case MOTORCTRL_ERR_CAPTURE_BUSY:
+    case MOTORSCOPE_ERR_BUSY:
         lReason = "capture or upload in progress";
         break;
-    case MOTORCTRL_ERR_CAPTURE_OFF:
+    case MOTORSCOPE_ERR_OFF:
         lReason = "motor scope unavailable";
         break;
     case MOTORCTRL_ERR_CLEAR:
@@ -145,7 +147,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
         if (lResult != MOTORCTRL_OK) {
             return motorDebugError(arguments, lResult);
         }
-        LOG_I(gMotorDebugTag, "capture armed, %u pre-trigger samples", MOTORCTRL_CAPTURE_PRE);
+        LOG_I(gMotorDebugTag, "capture armed, %u pre-trigger samples", MOTORSCOPE_CAPTURE_PRE);
         return CONSOLE_STATUS_OK;
     }
     return CONSOLE_STATUS_INVALID_ARGUMENT;

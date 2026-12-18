@@ -36,7 +36,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | `User/app/alarm/` | `alarmtask.*` 故障收集、消抖、锁存、处理动作 |
 | `User/app/system/` | `systemtask.*` 系统状态；`sysdebug.*` 系统 console 命令 |
 | `User/app/background/` | `backgroundtask.*` 最低优先级杂务：轮询 console |
-| `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`motorctrl.*` 注册 ADC JEOS 回调：保存最新的四路原始采样，offset 生效后换算三相电流（A），每拍跑保护判断和状态机（IDLE / CALIB / CHARGE / RUN / FAULT），RUN 时写测试占空比 50 / 25 / 75 %，送 scope 连续流和抓取，记录中断耗时；`motordebug.*` 提供 `motor` 命令，向状态机提交请求并显示状态。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比、scope 测试）；`FOCDEBUG_FAST_LOOP_ENABLE` = 1 时，TIM6 20 kHz 快速中断里跑 50 Hz 开环电压矢量和一相 RL 模型（2.55 Ω、0.9 mH），产生 scope 连续流、抓取数据和 Ozone 观察变量 `gFocDebugScope`；默认 0，不启动 TIM6、不配置 scope |
+| `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`motorctrl.*` 注册 ADC JEOS 回调：保存最新的四路原始采样，offset 生效后换算三相电流（A），每拍跑保护判断和状态机（IDLE / CALIB / CHARGE / RUN / FAULT），RUN 时写测试占空比 50 / 25 / 75 %，并提供主循环的请求接口；中断里用到的几块各自成文件：`motorprotect.*` 过流 / 欠压 / 过压阈值和消抖，`motorstats.*` 四路 1024 点均值和标准差（offset 来源），`motorscope.*` scope 连续流和抓取，`motortiming.*` 中断耗时统计；`motordebug.*` 提供 `motor` 命令，向状态机提交请求并显示状态。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比、scope 测试）；`FOCDEBUG_FAST_LOOP_ENABLE` = 1 时，TIM6 20 kHz 快速中断里跑 50 Hz 开环电压矢量和一相 RL 模型（2.55 Ω、0.9 mH），产生 scope 连续流、抓取数据和 Ozone 观察变量 `gFocDebugScope`；默认 0，不启动 TIM6、不配置 scope |
 | `User/bsp/` | 板级：`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数，`bspfasttick.*` TIM6 快速周期中断（默认 20 kHz，优先级 1，回调里不能调 RTT；现在只有 focdebug 在开关为 1 时使用），`bsppwm.*` TIM1 三相互补 PWM（启动时输出关闭），`bspbutton.*` SW1 按键输入（PC10，高有效，板上下拉和 RC 消抖，软件消抖在主循环） |
 | `User/module/log/` | 日志 core + RTT port，见 [log.md](User/module/log/log.md) |
 | `User/module/console/` | 调试命令行 core + RTT port，见 [console.md](User/module/console/console.md) |
@@ -113,7 +113,7 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 
 `motor` 命令（S1 第 ⑧ 步起由状态机管理）。ADC 运行时，状态、MOE 和 CCR1–3 只由 ADC 中断改，主循环（console、SW1）只提交请求，中断在下一拍处理。状态：IDLE → CALIB（测 offset，MOE = 0，CCR 预置 0）→ CHARGE（CCR = 0、MOE = 1，200 拍 = 10 ms 给自举电容充电）→ RUN（目前输出固定测试占空比 50 / 25 / 75 %，**不能接电机**）；任何状态下保护跳闸都进 FAULT。
 
-保护（ADC 中断里每拍判断）：offset 生效后任一相 |i| > 1.8 A 当拍跳闸；VBUS < 11.5 V 或 > 17 V 连续 20 拍（1 ms）跳闸。跳闸那一拍清 MOE、不写 CCR、记录故障位和当拍采样、触发一次抓取（`scopeCaptureTriggerNow()`）。FAULT 只能人工清除：`motor clear` 或按 SW1（PC10，高有效，主循环 20 ms 消抖）。清除请求由中断按当拍的瞬时值判断，仍越限就拒绝并打印原因；清除后回到 IDLE，不自动重新启动。阈值见 `motorctrl.h`，欠压阈值的来历见 [hardware.md](../Shared/Docum/hardware.md) 第 5 节。
+保护（ADC 中断里每拍判断）：offset 生效后任一相 |i| > 1.8 A 当拍跳闸；VBUS < 11.5 V 或 > 17 V 连续 20 拍（1 ms）跳闸。跳闸那一拍清 MOE、不写 CCR、记录故障位和当拍采样、触发一次抓取（`scopeCaptureTriggerNow()`）。FAULT 只能人工清除：`motor clear` 或按 SW1（PC10，高有效，主循环 20 ms 消抖）。清除请求由中断按当拍的瞬时值判断，仍越限就拒绝并打印原因；清除后回到 IDLE，不自动重新启动。阈值见 `motorprotect.h`，欠压阈值的来历见 [hardware.md](../Shared/Docum/hardware.md) 第 5 节。
 
 | 命令 | 作用 |
 |---|---|

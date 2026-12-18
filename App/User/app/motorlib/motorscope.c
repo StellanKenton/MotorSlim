@@ -1,0 +1,197 @@
+/************************************************************************************
+* @file     : motorscope.c
+* @brief    : Scope stream and capture fed from the ADC JEOS handler.
+* @details  : Ownership: only JEOS or the TIM6 test loop may write the scope, chosen
+*             by FOCDEBUG_FAST_LOOP_ENABLE. The main loop arms the capture first,
+*             then posts one manual request; JEOS triggers on the first ready beat.
+*             A trip triggers at once (motorScopeTriggerNow) and cancels any request.
+* @author   : Stellan
+* @date     : 2026-12-18
+* @version  :
+* @copyright: Copyright (c) 2026 Stellan. All rights reserved.
+***********************************************************************************/
+#include "motorscope.h"
+
+#include <stdbool.h>
+#include <string.h>
+#include "stm32g4xx.h"
+
+#include "bsppwm.h"
+#include "focdebug.h"
+#include "log.h"
+#include "scope.h"
+
+static const char *const gMotorScopeTag = "motorscope";
+static const float gMotorScopeScales[MOTORSCOPE_CHANNELS] = {
+    MOTORSCOPE_SCALE_A, MOTORSCOPE_SCALE_A, MOTORSCOPE_SCALE_A,
+    MOTORSCOPE_SCALE_V, MOTORSCOPE_SCALE_RAD, MOTORSCOPE_SCALE_V
+};
+static bool gMotorScopeReady;                               /* Main loop only */
+static volatile bool gMotorScopeCaptureRequest = false;     /* Main sets, JEOS clears */
+static volatile uint32_t gMotorScopeStreamCount = 0U;       /* Main may zero it to drop a window */
+static float gMotorScopeStreamSum[MOTORSCOPE_CHANNELS];     /* JEOS only */
+
+/**
+* @brief  : Configure the stream (1 ms frames) and the capture (one PWM period).
+* @param  : None
+* @return : None
+* @note   : Main loop, once, before the ADC is armed.
+**/
+void motorScopeInit(void) {
+    const uint32_t lPeriodUs = MOTORSCOPE_HZ_PER_MHZ / BSPPWM_PERIOD_HZ;
+    int8_t lRet;
+
+    if (FOCDEBUG_FAST_LOOP_ENABLE != 0U) {   /* The TIM6 test loop owns the scope. */
+        return;
+    }
+    lRet = scopeConfig(MOTORSCOPE_NAMES, MOTORSCOPE_CHANNELS, lPeriodUs * MOTORSCOPE_STREAM_DECIMATION);
+    if (lRet == SCOPE_OK) {
+        lRet = scopeCaptureConfig(MOTORSCOPE_NAMES, MOTORSCOPE_CHANNELS, lPeriodUs, gMotorScopeScales);
+    }
+    if (lRet != SCOPE_OK) {
+        LOG_E(gMotorScopeTag, "scope config failed (%d)", lRet);
+        return;
+    }
+    gMotorScopeReady = true;
+}
+
+/**
+* @brief  : Keep rolling history for the next manual or fault trigger.
+* @param  : None
+* @return : None
+* @note   : Main loop, before ADC start and after an upload releases the buffer.
+**/
+void motorScopeArm(void) {
+    int8_t lRet;
+
+    if (!gMotorScopeReady || (scopeCaptureGetState() != eSCOPE_CAPTURE_IDLE)) {
+        return;
+    }
+    lRet = scopeCaptureArm(MOTORSCOPE_CAPTURE_PRE);
+    if (lRet != SCOPE_OK) {
+        gMotorScopeReady = false;
+        LOG_W(gMotorScopeTag, "capture unavailable (%d)", lRet);
+    }
+}
+
+/**
+* @brief  : Drop the partial stream window, the pending request and the history.
+* @param  : None
+* @return : None
+* @note   : Main loop, with the ADC stopped. The buffer stays idle until the next start.
+**/
+void motorScopeCancel(void) {
+    if (FOCDEBUG_FAST_LOOP_ENABLE != 0U) {
+        return;
+    }
+    gMotorScopeStreamCount = 0U;
+    gMotorScopeCaptureRequest = false;
+    scopeCaptureCancel();
+}
+
+/**
+* @brief  : Start a new stream window on the next beat.
+* @param  : None
+* @return : None
+* @note   : Main loop with IRQs masked, e.g. when a new offset makes old sums stale.
+**/
+void motorScopeRestartStream(void) {
+    gMotorScopeStreamCount = 0U;
+}
+
+/**
+* @brief  : Let JEOS trigger a manual capture once the full history is available.
+* @param  : None
+* @return : MOTORSCOPE_OK, MOTORSCOPE_ERR_OFF or MOTORSCOPE_ERR_BUSY.
+* @note   : Main loop, with the ADC running.
+**/
+int8_t motorScopeRequestCapture(void) {
+    uint32_t lPrimask;
+    int8_t lRet = MOTORSCOPE_ERR_BUSY;
+
+    motorScopeArm();
+    if (!gMotorScopeReady) {
+        return MOTORSCOPE_ERR_OFF;
+    }
+    lPrimask = __get_PRIMASK();
+    __disable_irq();
+    if (!gMotorScopeCaptureRequest && (scopeCaptureGetState() == eSCOPE_CAPTURE_ARMED)) {
+        gMotorScopeCaptureRequest = true;
+        lRet = MOTORSCOPE_OK;
+    }
+    __set_PRIMASK(lPrimask);
+    return lRet;
+}
+
+/**
+* @brief  : Average the channels over one window and queue one frame per window.
+* @param  : values This beat, MOTORSCOPE_CHANNELS values.
+* @return : None
+* @note   : JEOS only. Count zero overwrites old sums (restart or recalibration).
+**/
+static inline void motorScopeStream(const float *values) {
+    uint32_t lCount = gMotorScopeStreamCount;
+    uint32_t lChannel;
+
+    if (lCount == 0U) {
+        memcpy(gMotorScopeStreamSum, values, sizeof(gMotorScopeStreamSum));
+    } else {
+        for (lChannel = 0U; lChannel < MOTORSCOPE_CHANNELS; lChannel++) {
+            gMotorScopeStreamSum[lChannel] += values[lChannel];
+        }
+    }
+    lCount++;
+    if (lCount == MOTORSCOPE_STREAM_DECIMATION) {
+        float lFrame[MOTORSCOPE_CHANNELS];
+
+        for (lChannel = 0U; lChannel < MOTORSCOPE_CHANNELS; lChannel++) {
+            lFrame[lChannel] = gMotorScopeStreamSum[lChannel] * (1.0f / MOTORSCOPE_STREAM_DECIMATION);
+        }
+        lFrame[MOTORSCOPE_CH_THETA] = values[MOTORSCOPE_CH_THETA];  /* Latest: no mean across a 2*pi wrap */
+        (void)scopeQueuePush(lFrame);   /* The scope counts queue overflows. */
+        lCount = 0U;
+    }
+    gMotorScopeStreamCount = lCount;
+}
+
+/**
+* @brief  : Feed this sample to the capture and the stream.
+* @param  : sample This JEOS sample.
+* @return : None
+* @note   : JEOS only, every beat, after the state machine (a trip triggers first,
+*           so its own beat is the first sample after the trigger).
+**/
+void motorScopeSample(const stMotorCtrlSample *sample) {
+    /* Fixed test duties have no electrical angle or d-axis command yet. */
+    const float lValues[MOTORSCOPE_CHANNELS] = {
+        [MOTORSCOPE_CH_IA] = sample->current.a,
+        [MOTORSCOPE_CH_IB] = sample->current.b,
+        [MOTORSCOPE_CH_IC] = sample->current.c,
+        [MOTORSCOPE_CH_VBUS] = sample->vbus,
+        [MOTORSCOPE_CH_THETA] = 0.0f,
+        [MOTORSCOPE_CH_UD] = 0.0f,
+    };
+
+    if (FOCDEBUG_FAST_LOOP_ENABLE != 0U) {
+        return;
+    }
+    if (gMotorScopeCaptureRequest && (scopeCaptureIsReady() != 0U)) {
+        (void)scopeCaptureTrigger();
+        gMotorScopeCaptureRequest = false;
+    }
+    scopeCaptureSample(lValues);
+    motorScopeStream(lValues);
+}
+
+/**
+* @brief  : Trigger the capture on a trip, whether or not the history is full.
+* @param  : None
+* @return : SCOPE_OK or the scope error, kept in the fault record.
+* @note   : JEOS only.
+**/
+int8_t motorScopeTriggerNow(void) {
+    gMotorScopeCaptureRequest = false;
+    return (FOCDEBUG_FAST_LOOP_ENABLE == 0U) ? scopeCaptureTriggerNow() : SCOPE_ERR_NOT_READY;
+}
+
+/**************************End of file********************************/

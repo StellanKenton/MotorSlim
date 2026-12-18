@@ -56,7 +56,7 @@ port_files:
 | 模块 | 通道 | 周期 | 位置 |
 |---|---|---|---|
 | focdebug（仅 `FOCDEBUG_FAST_LOOP_ENABLE` = 1） | `u,i,theta,da,db,dc`（RL 模型电压、电流，50 Hz 开环电压矢量的角度和 SVPWM 占空比） | 连续流 1 ms（TIM6 20 kHz 中断每 20 拍平均一次入队）；抓取 50 µs | `app/motorlib/focdebug.c`，`foc scope off` 停连续流，`foc step` 抓一次 |
-| motorctrl（默认，S1 第 ⑦、⑧ 步） | `ia,ib,ic,vbus,theta,ud`（`theta`、`ud` 暂为 0） | 连续流 1 ms（ADC 中断每 20 拍平均一次入队，`theta` 取最新值）；抓取 50 µs，ADC 运行期间一直 armed、滚动写环形缓冲，`motor cap` 手动触发，保护跳闸那一拍用 `scopeCaptureTriggerNow()` 自动触发；上传完由 comm 任务（`motorCtrlServiceCapture()`）立即重新 arm | `app/motorlib/motorctrl.c` |
+| motorctrl（默认，S1 第 ⑦、⑧ 步） | `ia,ib,ic,vbus,theta,ud`（`theta`、`ud` 暂为 0） | 连续流 1 ms（ADC 中断每 20 拍平均一次入队，`theta` 取最新值）；抓取 50 µs，ADC 运行期间一直 armed、滚动写环形缓冲，`motor cap` 手动触发，保护跳闸那一拍用 `scopeCaptureTriggerNow()` 自动触发；上传完由 comm 任务（`motorCtrlServiceCapture()`）立即重新 arm | `app/motorlib/motorscope.c`（由 `motorctrl.c` 的 ADC 中断调用） |
 
 两者只能有一个：`focdebug.h` 的 `FOCDEBUG_FAST_LOOP_ENABLE` 默认 0，TIM6 不启动、focdebug 不配置 scope。不论谁产生数据，`scopeRun()` 都由 comm 任务经 `focDebugRun()` 调用。ADC 中断照 focdebug 的做法：每拍 `scopeCaptureSample()`，每 N 拍平均一次 `scopeQueuePush()`。
 
