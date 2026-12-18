@@ -36,8 +36,8 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | `User/app/alarm/` | `alarmtask.*` 故障收集、消抖、锁存、处理动作 |
 | `User/app/system/` | `systemtask.*` 系统状态；`sysdebug.*` 系统 console 命令 |
 | `User/app/background/` | `backgroundtask.*` 最低优先级杂务：轮询 console |
-| `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`motorctrl.*` 注册 ADC JEOS 回调：保存最新的四路原始采样，offset 生效后换算三相电流（A），ADC 运行时每拍写测试占空比 50 / 25 / 75 %，记录中断耗时；`motordebug.*` 提供 `motor` 命令，控制 PWM 和 ADC 采样并显示状态。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比、scope 测试）；`FOCDEBUG_FAST_LOOP_ENABLE` = 1 时，TIM6 20 kHz 快速中断里跑 50 Hz 开环电压矢量和一相 RL 模型（2.55 Ω、0.9 mH），产生 scope 连续流、抓取数据和 Ozone 观察变量 `gFocDebugScope`；默认 0，不启动 TIM6、不配置 scope |
-| `User/bsp/` | 板级：`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数，`bspfasttick.*` TIM6 快速周期中断（默认 20 kHz，优先级 1，回调里不能调 RTT；现在只有 focdebug 在开关为 1 时使用），`bsppwm.*` TIM1 三相互补 PWM（启动时输出关闭） |
+| `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`motorctrl.*` 注册 ADC JEOS 回调：保存最新的四路原始采样，offset 生效后换算三相电流（A），每拍跑保护判断和状态机（IDLE / CALIB / CHARGE / RUN / FAULT），RUN 时写测试占空比 50 / 25 / 75 %，送 scope 连续流和抓取，记录中断耗时；`motordebug.*` 提供 `motor` 命令，向状态机提交请求并显示状态。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比、scope 测试）；`FOCDEBUG_FAST_LOOP_ENABLE` = 1 时，TIM6 20 kHz 快速中断里跑 50 Hz 开环电压矢量和一相 RL 模型（2.55 Ω、0.9 mH），产生 scope 连续流、抓取数据和 Ozone 观察变量 `gFocDebugScope`；默认 0，不启动 TIM6、不配置 scope |
+| `User/bsp/` | 板级：`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数，`bspfasttick.*` TIM6 快速周期中断（默认 20 kHz，优先级 1，回调里不能调 RTT；现在只有 focdebug 在开关为 1 时使用），`bsppwm.*` TIM1 三相互补 PWM（启动时输出关闭），`bspbutton.*` SW1 按键输入（PC10，高有效，板上下拉和 RC 消抖，软件消抖在主循环） |
 | `User/module/log/` | 日志 core + RTT port，见 [log.md](User/module/log/log.md) |
 | `User/module/console/` | 调试命令行 core + RTT port，见 [console.md](User/module/console/console.md) |
 | `User/module/scope/` | 上位机实时曲线 core + RTT 通道 1 port，见 [scope.md](User/module/scope/scope.md) |
@@ -111,17 +111,19 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 | `foc cap` | 打印抓取状态、编号、点数、上传次数、放弃次数和上次上传耗时 / 字节数 |
 | `foc flood [on\|off]` | 在主循环里尽量写满 scope 链路，测 RTT 吞吐上限；`off` 时打印发出的帧数和用时。测试期间连续流暂停，`off` 后恢复 |
 
-`motor` 命令（S1 第 ② 步检查 PWM，第 ④ 步测量 ADC 偏置）：
+`motor` 命令（S1 第 ⑧ 步起由状态机管理）。ADC 运行时，状态、MOE 和 CCR1–3 只由 ADC 中断改，主循环（console、SW1）只提交请求，中断在下一拍处理。状态：IDLE → CALIB（测 offset，MOE = 0，CCR 预置 0）→ CHARGE（CCR = 0、MOE = 1，200 拍 = 10 ms 给自举电容充电）→ RUN（目前输出固定测试占空比 50 / 25 / 75 %，**不能接电机**）；任何状态下保护跳闸都进 FAULT。
+
+保护（ADC 中断里每拍判断）：offset 生效后任一相 |i| > 1.8 A 当拍跳闸；VBUS < 11.5 V 或 > 17 V 连续 20 拍（1 ms）跳闸。跳闸那一拍清 MOE、不写 CCR、记录故障位和当拍采样、触发一次抓取（`scopeCaptureTriggerNow()`）。FAULT 只能人工清除：`motor clear` 或按 SW1（PC10，高有效，主循环 20 ms 消抖）。清除请求由中断按当拍的瞬时值判断，仍越限就拒绝并打印原因；清除后回到 IDLE，不自动重新启动。阈值见 `motorctrl.h`，欠压阈值的来历见 [hardware.md](../Shared/Docum/hardware.md) 第 5 节。
 
 | 命令 | 作用 |
 |---|---|
-| `motor` | 打印 PWM 频率、ARR、DTG（死区 ns）、MOE 状态、当前占空比、ADC 开关状态、最近一次的 U、V、W、VBUS 原始值、开机时用 VREFINT 测得的 VDDA、最近测得的三相偏置和标准差；offset 生效后还打印三相电流（mA），以及上次查看以来 ADC 中断的平均 / 最长耗时和峰值后多久进中断（打印后清零）。首次采样前原始值均为 0 |
-| `motor pwm on` | 占空比设为 U 50 %、V 25 %、W 75 %，置 MOE，打一行提醒不接电机和母线 |
-| `motor pwm off` | 清 MOE，六路输出回到低电平 |
-| `motor pwm <a> <b> <c>` | 设三相占空比（整数百分比 0–100），不改 MOE。ADC 运行时拒绝：那时 CCR 由 ADC 中断写，先 `motor adc off` |
-| `motor adc on\|off` | 启动或停止 TIM1 触发的 ADC 采样；停止后保留最后一次采样。启动前把占空比设为 50 / 25 / 75 %；MOE 开着且占空比不是这组测试值时拒绝启动 |
-| `motor offset` | MOE = 0 时重新采集 U、V、W、VBUS 各 1024 点，必要时启动 ADC。完成后打印三相偏置和标准差，以及 VBUS 的均值和标准差（counts 和换算后的伏特，按实测 VDDA 换算）。测量中打开 PWM 输出或停止 ADC 会中止该次测量 |
-| `motor cap` | ADC 运行且 `FOCDEBUG_FAST_LOOP_ENABLE` = 0 时，在 ADC 中断里抓一次 1024 点（50 µs/点，触发前 204 点 = 10.2 ms）的 `ia,ib,ic,vbus,theta,ud`；`theta`、`ud` 目前为 0。抓取或上传进行中时拒绝；`motor adc off` 取消未完成的抓取。用 `msupper.grab --command "motor cap"` 接收 |
+| `motor` | 打印状态和故障位（有过跳闸时还打印最后一次跳闸的 VBUS、三相电流和抓取是否触发）、PWM 频率、ARR、DTG（死区 ns）、MOE、当前占空比（从 CCR 读回）、ADC 开关、最近一次 U、V、W、VBUS 原始值和 VBUS 伏特数、开机时用 VREFINT 测得的 VDDA、最近测得的三相偏置和标准差；offset 生效后还打印三相电流（mA），以及上次查看以来 ADC 中断的平均 / 最长耗时和峰值后多久进中断（打印后清零）。首次采样前原始值均为 0 |
+| `motor start` | 必要时启动 ADC，然后 CALIB → CHARGE → RUN。只在 IDLE 且没有挂起请求时接受；VBUS 越限时停在 CALIB，不开 MOE |
+| `motor stop` | 中止 CALIB / CHARGE / RUN，清 MOE，回到 IDLE。FAULT 时拒绝（输出已经关了，用 `motor clear`） |
+| `motor clear` | 在 FAULT 时请求清除，结果由主循环打印（`fault cleared to IDLE` 或拒绝原因） |
+| `motor adc on\|off` | 启动或停止 TIM1 触发的 ADC 采样。`off` 只在 IDLE 且没有挂起请求时接受；停的那一拍恰好跳闸时会重新启动 ADC 并拒绝（FAULT 后还要靠中断抓波形和判断清除条件） |
+| `motor offset` | 只做 CALIB：MOE = 0 时采 U、V、W、VBUS 各 1024 点，完成后回到 IDLE，打印三相偏置和标准差、VBUS 的均值和标准差（counts 和按实测 VDDA 换算的伏特）。只在 IDLE 时接受 |
+| `motor cap` | ADC 运行且 `FOCDEBUG_FAST_LOOP_ENABLE` = 0 时，手动触发一次 1024 点（50 µs/点，触发前 204 点 = 10.2 ms）的 `ia,ib,ic,vbus,theta,ud`；`theta`、`ud` 目前为 0。抓取一直 armed，触发前历史还没写满时等写满再触发；已有手动请求、正在抓或正在上传时拒绝。用 `msupper.grab --command "motor cap"` 接收；跳闸自动触发的抓取也按同样方式上传 |
 
 第 ④、⑤ 步分别在 11 V、12 V、13 V 下执行 `motor offset` 并记录输出：三相偏置和标准差看第 ④ 步，VBUS 和电源面板读数比较看第 ⑤ 步（相差 < 0.2 V）。测量时 J-Link 不要给板子供电（只连 SWD 数据线）：J-Link 供电会把 +3.3V 顶到约 3.44 V，相电流噪声从约 0.7 LSB 增加到约 4 LSB，VBUS 也读偏。
 
