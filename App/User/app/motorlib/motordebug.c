@@ -72,6 +72,9 @@ static int8_t motorDebugError(const char *command, int8_t result) {
     case MOTORCTRL_ERR_STATE:
         lReason = "requires IDLE with no pending request";
         break;
+    case MOTORCTRL_ERR_FREQUENCY:
+        lReason = "expected nonzero electrical Hz below half the sampling rate in magnitude";
+        break;
     case MOTORCTRL_ERR_ADC_START:
         lReason = "ADC start failed";
         break;
@@ -129,6 +132,49 @@ static bool motorDebugParseHoldDeg(const char *text, long *degrees) {
 }
 
 /**
+* @brief  : Parse signed decimal Hz without the floating-point libc parser.
+* @param  : text Required frequency argument after "spin ".
+* @param  : milliHz Result in mHz.
+* @return : True for a decimal number with up to three fractional digits.
+**/
+static bool motorDebugParseSpinHz(const char *text, int32_t *milliHz) {
+    const bool lReverse = (*text == '-');
+    char *lEnd;
+    unsigned long lWhole;
+    uint32_t lMagnitude;
+
+    if (lReverse || (*text == '+')) {
+        text++;
+    }
+    if ((*text < '0') || (*text > '9')) {
+        return false;
+    }
+    lWhole = strtoul(text, &lEnd, MOTORDEBUG_DECIMAL_BASE);
+    if (lWhole >= ((unsigned long)INT32_MAX / MOTORCTRL_MILLIHZ_PER_HZ)) {
+        return false;
+    }
+    lMagnitude = (uint32_t)lWhole * MOTORCTRL_MILLIHZ_PER_HZ;
+    if (*lEnd == '.') {
+        uint32_t lScale = MOTORCTRL_MILLIHZ_PER_HZ;
+
+        lEnd++;
+        if ((*lEnd < '0') || (*lEnd > '9')) {
+            return false;
+        }
+        while ((lScale > 1U) && (*lEnd >= '0') && (*lEnd <= '9')) {
+            lScale /= (uint32_t)MOTORDEBUG_DECIMAL_BASE;
+            lMagnitude += (uint32_t)(*lEnd - '0') * lScale;
+            lEnd++;
+        }
+    }
+    if (*lEnd != '\0') {
+        return false;
+    }
+    *milliHz = lReverse ? -(int32_t)lMagnitude : (int32_t)lMagnitude;
+    return true;
+}
+
+/**
 * @brief  : Dispatch each command directly from the background task.
 * @param  : arguments Text after the command name.
 * @return : Console status for the selected operation.
@@ -155,8 +201,23 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
         lResult = motorCtrlRequestHold((float)lDeg * MOTORDEBUG_RAD_PER_DEG);
         if (lResult == MOTORCTRL_OK) {
             LOG_I(gMotorDebugTag, "hold requested: theta %ld deg, ud %lu mV, %lu s, capture on the first beat",
-                  lDeg, (unsigned long)(MOTORCTRL_HOLD_UD_V * MOTORCTRL_MV_PER_V),
+                  lDeg, (unsigned long)(MOTORCTRL_OPEN_LOOP_UD_V * MOTORCTRL_MV_PER_V),
                   (unsigned long)MOTORCTRL_HOLD_SECONDS);
+        }
+        return motorDebugShowResult(arguments, lResult);
+    }
+    if (strncmp(arguments, "spin ", strlen("spin ")) == 0) {
+        const char *lHz = &arguments[strlen("spin ")];
+        int32_t lMilliHz;
+        int8_t lResult;
+
+        if (!motorDebugParseSpinHz(lHz, &lMilliHz)) {
+            return CONSOLE_STATUS_INVALID_ARGUMENT;
+        }
+        lResult = motorCtrlRequestSpin(lMilliHz);
+        if (lResult == MOTORCTRL_OK) {
+            LOG_I(gMotorDebugTag, "spin requested: %s electrical Hz, ramp %ld Hz/s, ud %lu mV",
+                  lHz, MOTORCTRL_SPIN_RAMP_HZ_S, (unsigned long)(MOTORCTRL_OPEN_LOOP_UD_V * MOTORCTRL_MV_PER_V));
         }
         return motorDebugShowResult(arguments, lResult);
     }
@@ -191,7 +252,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "[start | hold [deg] | stop | clear | adc on | adc off | offset | cap]", motorDebugConsoleMotor
+    "motor", "[start | hold [deg] | spin <Hz> | stop | clear | adc on | adc off | offset | cap]", motorDebugConsoleMotor
 };
 #endif
 

@@ -33,13 +33,16 @@
 #define MOTORCTRL_ERR_ADC_OFF         (-12)
 #define MOTORCTRL_ERR_FAULT           (-13)     /* FAULT latched: STOP or ADC off refused */
 #define MOTORCTRL_ERR_CLEAR           (-16)     /* Not in FAULT or another request pending */
+#define MOTORCTRL_ERR_FREQUENCY       (-17)     /* Zero or outside the sampled frequency range */
 
 #define MOTORCTRL_CHARGE_TICKS        200U      /* 10 ms with all low sides on */
-/* Static voltage vector for "motor hold"; the angle comes with the request.
-   Timed from the first RUN output. */
-#define MOTORCTRL_HOLD_UD_V           1.0f
-#define MOTORCTRL_HOLD_UQ_V           0.0f
+/* HOLD and SPIN share a d-axis voltage command in the open-loop frame. */
+#define MOTORCTRL_OPEN_LOOP_UD_V      1.0f
+#define MOTORCTRL_OPEN_LOOP_UQ_V      0.0f
 #define MOTORCTRL_HOLD_SECONDS        1U
+#define MOTORCTRL_SPIN_RAMP_HZ_S      5L        /* Electrical Hz per second */
+#define MOTORCTRL_MILLIHZ_PER_HZ      1000U
+#define MOTORCTRL_TWO_PI              6.28318531f
 
 /* Fault bits: limits from motorprotect plus the state machine's own check. */
 #define MOTORCTRL_FAULT_OC_U          (1U << 0U)
@@ -64,6 +67,7 @@ typedef enum {
     eMOTORCTRL_REQUEST_OFFSET,
     eMOTORCTRL_REQUEST_START,
     eMOTORCTRL_REQUEST_HOLD,
+    eMOTORCTRL_REQUEST_SPIN,
     eMOTORCTRL_REQUEST_STOP,
     eMOTORCTRL_REQUEST_CLEAR
 } eMotorCtrlRequest;
@@ -97,6 +101,7 @@ int8_t motorCtrlStartSampling(void);
 int8_t motorCtrlStopSampling(void);
 int8_t motorCtrlRequestStart(bool runAfterCalib);
 int8_t motorCtrlRequestHold(float thetaRad);
+int8_t motorCtrlRequestSpin(int32_t targetMilliHz);  /* Signed electrical frequency */
 int8_t motorCtrlRequestStop(void);
 int8_t motorCtrlRequestClear(void);
 int8_t motorCtrlRequestCapture(void);   /* MOTORCTRL_ERR_ADC_OFF or MOTORSCOPE_* */
