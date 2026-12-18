@@ -42,7 +42,7 @@ port_files:
 | `scopeCaptureArm(preSamples)` | 主循环 | 开始往环形缓冲写；写够 `preSamples` 个点后才接受触发。不是空闲时返回 `SCOPE_ERR_BUSY` |
 | `scopeCaptureIsReady()` | 与 `scopeCaptureSample()` 同一 ISR | 现在触发会不会被接受 |
 | `scopeCaptureTrigger()` | 同一 ISR，在本拍 `scopeCaptureSample()` 之前 | 本拍的样本就是第 `preSamples` 个点 |
-| `scopeCaptureTriggerNow()` | 同一 ISR，在本拍 `scopeCaptureSample()` 之前 | 不等触发前历史写满：ARMED 但已写的点少于 `preSamples` 时，把这次的 `preSamples` 缩成已写点数再触发（CAP_META 的 `trigger` 报实际值，下次 arm 恢复）。给故障触发用，故障发生在刚开始采样时也不丢 |
+| `scopeCaptureTriggerNow()` | 同一 ISR，在本拍 `scopeCaptureSample()` 之前 | 不等触发前历史写满：ARMED 但已写的点少于 `preSamples` 时，把这次的 `preSamples` 缩成已写点数再触发（CAP_META 的 `trigger` 报实际值，下次 arm 恢复）。给故障触发和 `motor hold` 加电压那一拍用，事件发生在刚开始采样时也不丢 |
 | `scopeCaptureSample(values)` | 一个 ISR | ARMED / TRIGGERED 时存一个点（按 scale 换成 int16，超出范围饱和），其他状态直接返回 |
 | `scopeCaptureCancel()` | 主循环 | 放弃还没抓满的抓取；已抓满或正在上传的保留 |
 | `scopeCaptureGetState()` / `scopeCaptureGetInfo()` | 任意 / 主循环 | 状态（IDLE → ARMED → TRIGGERED → DONE → UPLOADING → IDLE）；编号、点数、上传和放弃次数、上次上传耗时和字节数 |
@@ -56,7 +56,7 @@ port_files:
 | 模块 | 通道 | 周期 | 位置 |
 |---|---|---|---|
 | focdebug（仅 `FOCDEBUG_FAST_LOOP_ENABLE` = 1） | `u,i,theta,da,db,dc`（RL 模型电压、电流，50 Hz 开环电压矢量的角度和 SVPWM 占空比） | 连续流 1 ms（TIM6 20 kHz 中断每 20 拍平均一次入队）；抓取 50 µs | `app/motorlib/focdebug.c`，`foc scope off` 停连续流，`foc step` 抓一次 |
-| motorctrl（默认，S1 第 ⑦、⑧ 步） | `ia,ib,ic,vbus,theta,ud`（`theta`、`ud` 暂为 0） | 连续流 1 ms（ADC 中断每 20 拍平均一次入队，`theta` 取最新值）；抓取 50 µs，ADC 运行期间一直 armed、滚动写环形缓冲，`motor cap` 手动触发，保护跳闸那一拍用 `scopeCaptureTriggerNow()` 自动触发；上传完由 comm 任务（`motorCtrlServiceCapture()`）立即重新 arm | `app/motorlib/motorscope.c`（由 `motorctrl.c` 的 ADC 中断调用） |
+| motorctrl（默认，S1 第 ⑦ 步起） | `ia,ib,ic,vbus,theta,ud`（`theta`、`ud` 是 `motor hold` 当拍的命令角度和 d 轴电压，其他状态为 0） | 连续流 1 ms（ADC 中断每 20 拍平均一次入队，`theta` 取最新值）；抓取 50 µs，ADC 运行期间一直 armed、滚动写环形缓冲，`motor cap` 手动触发，保护跳闸那一拍和 `motor hold` 第一次写 CCR 那一拍用 `scopeCaptureTriggerNow()` 自动触发；上传完由 comm 任务（`motorCtrlServiceCapture()`）立即重新 arm | `app/motorlib/motorscope.c`（由 `motorctrl.c` 的 ADC 中断调用） |
 
 两者只能有一个：`focdebug.h` 的 `FOCDEBUG_FAST_LOOP_ENABLE` 默认 0，TIM6 不启动、focdebug 不配置 scope。不论谁产生数据，`scopeRun()` 都由 comm 任务经 `focDebugRun()` 调用。ADC 中断照 focdebug 的做法：每拍 `scopeCaptureSample()`，每 N 拍平均一次 `scopeQueuePush()`。
 

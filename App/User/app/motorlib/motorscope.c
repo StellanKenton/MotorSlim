@@ -162,14 +162,13 @@ static inline void motorScopeStream(const float *values) {
 *           so its own beat is the first sample after the trigger).
 **/
 void motorScopeSample(const stMotorCtrlSample *sample) {
-    /* Fixed test duties have no electrical angle or d-axis command yet. */
     const float lValues[MOTORSCOPE_CHANNELS] = {
         [MOTORSCOPE_CH_IA] = sample->current.a,
         [MOTORSCOPE_CH_IB] = sample->current.b,
         [MOTORSCOPE_CH_IC] = sample->current.c,
         [MOTORSCOPE_CH_VBUS] = sample->vbus,
-        [MOTORSCOPE_CH_THETA] = 0.0f,
-        [MOTORSCOPE_CH_UD] = 0.0f,
+        [MOTORSCOPE_CH_THETA] = sample->theta,
+        [MOTORSCOPE_CH_UD] = sample->ud,
     };
 
     if (FOCDEBUG_FAST_LOOP_ENABLE != 0U) {

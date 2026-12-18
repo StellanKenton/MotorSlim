@@ -23,6 +23,11 @@ extern "C" {
 #define MOTORDEBUG_ERR_ADC              (-21)
 #define MOTORDEBUG_ERR_CONSOLE          (-22)
 
+/* "motor hold [deg]": electrical angle in whole degrees, 0 when omitted. */
+#define MOTORDEBUG_HOLD_DEG_LIMIT       360L
+#define MOTORDEBUG_RAD_PER_DEG          0.0174532925f
+#define MOTORDEBUG_DECIMAL_BASE         10
+
 int8_t motorDebugInit(void);
 
 #ifdef __cplusplus

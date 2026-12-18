@@ -10,6 +10,8 @@
 ***********************************************************************************/
 #include "motordebug.h"
 
+#include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "bspadc.h"
@@ -107,6 +109,26 @@ static int8_t motorDebugShowResult(const char *command, int8_t result) {
 }
 
 /**
+* @brief  : Parse the optional angle of "motor hold [deg]".
+* @param  : text Text after "hold": empty, or one space and whole degrees.
+* @param  : degrees Parsed angle, 0 when omitted.
+* @return : True if the text is empty or a whole number within +-MOTORDEBUG_HOLD_DEG_LIMIT.
+**/
+static bool motorDebugParseHoldDeg(const char *text, long *degrees) {
+    char *lEnd;
+
+    *degrees = 0L;
+    if (text[0] == '\0') {
+        return true;
+    }
+    if ((text[0] != ' ') || (text[1] == '\0')) {
+        return false;
+    }
+    *degrees = strtol(&text[1], &lEnd, MOTORDEBUG_DECIMAL_BASE);
+    return (*lEnd == '\0') && (*degrees >= -MOTORDEBUG_HOLD_DEG_LIMIT) && (*degrees <= MOTORDEBUG_HOLD_DEG_LIMIT);
+}
+
+/**
 * @brief  : Dispatch each command directly from the background task.
 * @param  : arguments Text after the command name.
 * @return : Console status for the selected operation.
@@ -119,7 +141,22 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
         const int8_t lResult = motorCtrlRequestStart(true);
 
         if (lResult == MOTORCTRL_OK) {
-            LOG_W(gMotorDebugTag, "startup requested: fixed 50/25/75 %% test pattern, no motor");
+            LOG_I(gMotorDebugTag, "startup requested: RUN keeps zero duty (all low sides on) until stop");
+        }
+        return motorDebugShowResult(arguments, lResult);
+    }
+    if (strncmp(arguments, "hold", strlen("hold")) == 0) {
+        long lDeg;
+        int8_t lResult;
+
+        if (!motorDebugParseHoldDeg(&arguments[strlen("hold")], &lDeg)) {
+            return CONSOLE_STATUS_INVALID_ARGUMENT;
+        }
+        lResult = motorCtrlRequestHold((float)lDeg * MOTORDEBUG_RAD_PER_DEG);
+        if (lResult == MOTORCTRL_OK) {
+            LOG_I(gMotorDebugTag, "hold requested: theta %ld deg, ud %lu mV, %lu s, capture on the first beat",
+                  lDeg, (unsigned long)(MOTORCTRL_HOLD_UD_V * MOTORCTRL_MV_PER_V),
+                  (unsigned long)MOTORCTRL_HOLD_SECONDS);
         }
         return motorDebugShowResult(arguments, lResult);
     }
@@ -154,7 +191,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "[start | stop | clear | adc on | adc off | offset | cap]", motorDebugConsoleMotor
+    "motor", "[start | hold [deg] | stop | clear | adc on | adc off | offset | cap]", motorDebugConsoleMotor
 };
 #endif
 

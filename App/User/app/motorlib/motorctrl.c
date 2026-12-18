@@ -6,7 +6,8 @@
 *             scope -> timing. Ownership:
 *             - JEOS alone changes the state, MOE, CCR1-3 and the fault record.
 *             - The main loop posts at most one request; JEOS consumes it on the next
-*               beat, also when it rejects it or trips.
+*               beat, also when it rejects it or trips. A request's argument (the
+*               hold angle) is written before the request, in the same masked section.
 *             - JEOS reports back through sequence counters; only the main loop
 *               advances the matching "seen" copies.
 *             - The main loop publishes a new offset with IRQs masked.
@@ -34,12 +35,17 @@ static const char *const gMotorCtrlTag = "motorctrl";
 /* State machine: JEOS writes; the main loop reads and posts requests. */
 static volatile eMotorCtrlState gMotorCtrlState = eMOTORCTRL_IDLE;
 static volatile eMotorCtrlRequest gMotorCtrlRequest = eMOTORCTRL_REQUEST_NONE;
-static bool gMotorCtrlRunAfterCalib;            /* JEOS only: CALIB exits to CHARGE, else IDLE */
+static eMotorCtrlRequest gMotorCtrlStartup;     /* JEOS only: OFFSET, START or HOLD */
+static volatile float gMotorCtrlHoldThetaRequest; /* Main writes before posting HOLD */
+static float gMotorCtrlHoldTheta;               /* JEOS only: angle copied when HOLD is taken */
+static uint32_t gMotorCtrlHoldTicks;            /* JEOS only: completed HOLD duty writes */
 static uint32_t gMotorCtrlChargeTicks;          /* JEOS only */
 
 /* Replies: JEOS fills the result, then increments its sequence. */
 static volatile stMotorCtrlFault gMotorCtrlLastFault;
 static volatile uint32_t gMotorCtrlTripSeq;
+static volatile uint32_t gMotorCtrlHoldCaptureMisses;  /* JEOS counts, main logs */
+static uint32_t gMotorCtrlSeenHoldCaptureMisses; /* Main only */
 static volatile uint32_t gMotorCtrlClearBlocked;
 static volatile uint32_t gMotorCtrlClearSeq;
 static uint32_t gMotorCtrlSeenTripSeq;          /* Main only */
@@ -80,6 +86,7 @@ static void motorCtrlEnter(eMotorCtrlState next) {
         bspPwmOutputEnable();
         break;
     case eMOTORCTRL_RUN:
+        gMotorCtrlHoldTicks = 0U;
         break;
     case eMOTORCTRL_FAULT:
         bspPwmOutputDisable();      /* First: shut down before any bookkeeping */
@@ -108,6 +115,38 @@ static void motorCtrlTrip(uint32_t mask, const stMotorCtrlSample *sample) {
 }
 
 /**
+* @brief  : Output the hold voltage vector for one beat, then stop after the hold time.
+* @param  : sample This beat; theta and ud are filled in for the scope.
+* @return : None
+* @note   : JEOS only, in RUN. The first write triggers the capture, so its own
+*           sample (taken before that duty reaches the valley) is the first after
+*           the trigger. A failed voltage calculation trips with MOTORCTRL_FAULT_FOC.
+**/
+static void motorCtrlHold(stMotorCtrlSample *sample) {
+    stFocMathAlphaBeta lVoltage;
+    stFocMathAbc lDuty;
+
+    /* Stop one full PWM period after the last commanded beat. */
+    if (gMotorCtrlHoldTicks >= (MOTORCTRL_HOLD_SECONDS * BSPPWM_PERIOD_HZ)) {
+        motorCtrlEnter(eMOTORCTRL_IDLE);
+        return;
+    }
+    if ((focMathInvPark(MOTORCTRL_HOLD_UD_V, MOTORCTRL_HOLD_UQ_V, gMotorCtrlHoldTheta, &lVoltage) != FOCMATH_OK) ||
+        (focMathSvpwm(lVoltage.alpha, lVoltage.beta, sample->vbus, &lDuty) != FOCMATH_OK)) {
+        motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
+        return;
+    }
+    bspPwmSetDuty(lDuty.a, lDuty.b, lDuty.c);
+    sample->theta = gMotorCtrlHoldTheta;
+    sample->ud = MOTORCTRL_HOLD_UD_V;
+    if ((gMotorCtrlHoldTicks == 0U) && (motorScopeTriggerNow() != SCOPE_OK)) {
+        /* Never move the trigger to a later beat if the capture was busy. */
+        gMotorCtrlHoldCaptureMisses++;
+    }
+    gMotorCtrlHoldTicks++;
+}
+
+/**
 * @brief  : Tell whether a STOP request applies.
 * @param  : state State to test.
 * @return : True for CALIB, CHARGE and RUN.
@@ -123,7 +162,7 @@ static inline bool motorCtrlIsActive(eMotorCtrlState state) {
 * @note   : JEOS only. Priority: trip > STOP > the current state's own rule.
 *           A trip consumes any pending request and skips all CCR writes.
 **/
-static void motorCtrlStep(const stMotorCtrlSample *sample) {
+static void motorCtrlStep(stMotorCtrlSample *sample) {
     const eMotorCtrlRequest lRequest = gMotorCtrlRequest;
     const uint32_t lLimits = motorProtectLimits(sample);
     const uint32_t lTrip = (gMotorCtrlState == eMOTORCTRL_FAULT) ? 0U : motorProtectQualify(lLimits);
@@ -140,16 +179,18 @@ static void motorCtrlStep(const stMotorCtrlSample *sample) {
 
     switch (gMotorCtrlState) {
     case eMOTORCTRL_IDLE:
-        if ((lRequest == eMOTORCTRL_REQUEST_START) || (lRequest == eMOTORCTRL_REQUEST_OFFSET)) {
-            gMotorCtrlRunAfterCalib = (lRequest == eMOTORCTRL_REQUEST_START);
+        if ((lRequest == eMOTORCTRL_REQUEST_START) || (lRequest == eMOTORCTRL_REQUEST_HOLD) ||
+            (lRequest == eMOTORCTRL_REQUEST_OFFSET)) {
+            gMotorCtrlStartup = lRequest;
+            gMotorCtrlHoldTheta = gMotorCtrlHoldThetaRequest;   /* Used by HOLD only */
             motorCtrlEnter(eMOTORCTRL_CALIB);
         }
         break;
     case eMOTORCTRL_CALIB:
         /* Need a sample with the new offset; startup also needs an in-range bus. */
         if (gMotorCtrlOffsetPublished && sample->currentValid &&
-            (!gMotorCtrlRunAfterCalib || (lLimits == 0U))) {
-            motorCtrlEnter(gMotorCtrlRunAfterCalib ? eMOTORCTRL_CHARGE : eMOTORCTRL_IDLE);
+            ((gMotorCtrlStartup == eMOTORCTRL_REQUEST_OFFSET) || (lLimits == 0U))) {
+            motorCtrlEnter((gMotorCtrlStartup == eMOTORCTRL_REQUEST_OFFSET) ? eMOTORCTRL_IDLE : eMOTORCTRL_CHARGE);
         }
         break;
     case eMOTORCTRL_CHARGE:
@@ -160,6 +201,13 @@ static void motorCtrlStep(const stMotorCtrlSample *sample) {
         }
         break;
     case eMOTORCTRL_RUN:
+        /* START writes nothing: CCR keeps the zero duty preloaded at CALIB entry
+           (all low sides on, zero voltage) until STOP. */
+        if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_HOLD) {
+            motorCtrlHold(sample);
+        } else if (gMotorCtrlStartup != eMOTORCTRL_REQUEST_START) {
+            motorCtrlTrip(MOTORCTRL_FAULT_STATE, sample);
+        }
         break;
     case eMOTORCTRL_FAULT:
         if (lRequest == eMOTORCTRL_REQUEST_CLEAR) {
@@ -174,11 +222,6 @@ static void motorCtrlStep(const stMotorCtrlSample *sample) {
     default:
         motorCtrlTrip(MOTORCTRL_FAULT_STATE, sample);
         return;
-    }
-
-    /* Output stage: also on the beat CHARGE hands over to RUN. */
-    if (gMotorCtrlState == eMOTORCTRL_RUN) {
-        bspPwmSetDuty(MOTORCTRL_TEST_DUTY_U, MOTORCTRL_TEST_DUTY_V, MOTORCTRL_TEST_DUTY_W);
     }
 }
 
@@ -213,9 +256,11 @@ static void motorCtrlAdcHandler(void) {
     } else {
         lSample.current = (stFocMathAbc){0.0f, 0.0f, 0.0f};
     }
-    gMotorCtrlSample = lSample;
 
+    lSample.theta = 0.0f;
+    lSample.ud = 0.0f;
     motorCtrlStep(&lSample);
+    gMotorCtrlSample = lSample;
     if (gMotorCtrlState == eMOTORCTRL_CALIB) {
         motorStatsAdd(&lSample.raw);
     }
@@ -307,12 +352,15 @@ int8_t motorCtrlStopSampling(void) {
 }
 
 /**
-* @brief  : Post an offset-only or full startup request from IDLE.
-* @param  : runAfterCalib True to proceed to CHARGE and RUN.
+* @brief  : Post a startup request (OFFSET, START or HOLD) from IDLE.
+* @param  : request Startup request to post.
+* @param  : holdThetaRad Hold angle in rad; JEOS uses it for HOLD only.
 * @return : MOTORCTRL_OK, MOTORCTRL_ERR_STATE or MOTORCTRL_ERR_ADC_START.
-* @note   : Main loop only. Test and post with IRQs masked.
+* @note   : Main loop only. Test and post with IRQs masked; the angle is written
+*           only when the request is accepted, so a refused call cannot change
+*           the angle of a pending HOLD.
 **/
-int8_t motorCtrlRequestStart(bool runAfterCalib) {
+static int8_t motorCtrlPostStartup(eMotorCtrlRequest request, float holdThetaRad) {
     int8_t lRet = motorCtrlStartSampling();
     uint32_t lPrimask;
 
@@ -322,12 +370,33 @@ int8_t motorCtrlRequestStart(bool runAfterCalib) {
     lPrimask = __get_PRIMASK();
     __disable_irq();
     if ((gMotorCtrlState == eMOTORCTRL_IDLE) && (gMotorCtrlRequest == eMOTORCTRL_REQUEST_NONE)) {
-        gMotorCtrlRequest = runAfterCalib ? eMOTORCTRL_REQUEST_START : eMOTORCTRL_REQUEST_OFFSET;
+        gMotorCtrlHoldThetaRequest = holdThetaRad;
+        gMotorCtrlRequest = request;
     } else {
         lRet = MOTORCTRL_ERR_STATE;
     }
     __set_PRIMASK(lPrimask);
     return lRet;
+}
+
+/**
+* @brief  : Post an offset-only or full startup request from IDLE.
+* @param  : runAfterCalib True to proceed to CHARGE and RUN (zero duty until STOP).
+* @return : MOTORCTRL_OK, MOTORCTRL_ERR_STATE or MOTORCTRL_ERR_ADC_START.
+* @note   : Main loop only.
+**/
+int8_t motorCtrlRequestStart(bool runAfterCalib) {
+    return motorCtrlPostStartup(runAfterCalib ? eMOTORCTRL_REQUEST_START : eMOTORCTRL_REQUEST_OFFSET, 0.0f);
+}
+
+/**
+* @brief  : Post a hold request: CALIB, CHARGE, then the hold vector for the hold time.
+* @param  : thetaRad Electrical angle of the voltage vector in rad.
+* @return : MOTORCTRL_OK, MOTORCTRL_ERR_STATE or MOTORCTRL_ERR_ADC_START.
+* @note   : Main loop only. RUN returns to IDLE by itself after MOTORCTRL_HOLD_SECONDS.
+**/
+int8_t motorCtrlRequestHold(float thetaRad) {
+    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_HOLD, thetaRad);
 }
 
 /**
@@ -516,16 +585,22 @@ static void motorCtrlReportEvents(void) {
     uint32_t lClearSeq;
     uint32_t lBlocked;
     uint32_t lTripSeq;
+    uint32_t lHoldCaptureMisses;
 
     __disable_irq();
     lClearSeq = gMotorCtrlClearSeq;
     lBlocked = gMotorCtrlClearBlocked;
     lTripSeq = gMotorCtrlTripSeq;
+    lHoldCaptureMisses = gMotorCtrlHoldCaptureMisses;
     __set_PRIMASK(lPrimask);
 
     if (lClearSeq != gMotorCtrlSeenClearSeq) {
         gMotorCtrlSeenClearSeq = lClearSeq;
         motorCtrlLogClear(lBlocked);
+    }
+    if (lHoldCaptureMisses != gMotorCtrlSeenHoldCaptureMisses) {
+        gMotorCtrlSeenHoldCaptureMisses = lHoldCaptureMisses;
+        LOG_W(gMotorCtrlTag, "hold capture rejected: scope busy or unavailable");
     }
     if (lTripSeq != gMotorCtrlSeenTripSeq) {
         gMotorCtrlSeenTripSeq = lTripSeq;

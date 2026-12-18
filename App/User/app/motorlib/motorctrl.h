@@ -35,10 +35,11 @@
 #define MOTORCTRL_ERR_CLEAR           (-16)     /* Not in FAULT or another request pending */
 
 #define MOTORCTRL_CHARGE_TICKS        200U      /* 10 ms with all low sides on */
-/* Fixed S1 timing pattern in RUN. */
-#define MOTORCTRL_TEST_DUTY_U         0.50f
-#define MOTORCTRL_TEST_DUTY_V         0.25f
-#define MOTORCTRL_TEST_DUTY_W         0.75f
+/* Static voltage vector for "motor hold"; the angle comes with the request.
+   Timed from the first RUN output. */
+#define MOTORCTRL_HOLD_UD_V           1.0f
+#define MOTORCTRL_HOLD_UQ_V           0.0f
+#define MOTORCTRL_HOLD_SECONDS        1U
 
 /* Fault bits: limits from motorprotect plus the state machine's own check. */
 #define MOTORCTRL_FAULT_OC_U          (1U << 0U)
@@ -47,6 +48,7 @@
 #define MOTORCTRL_FAULT_UV            (1U << 3U)
 #define MOTORCTRL_FAULT_OV            (1U << 4U)
 #define MOTORCTRL_FAULT_STATE         (1U << 5U)    /* Invalid control state */
+#define MOTORCTRL_FAULT_FOC           (1U << 6U)    /* Voltage command calculation failed */
 #define MOTORCTRL_FAULT_OC_MASK       (MOTORCTRL_FAULT_OC_U | MOTORCTRL_FAULT_OC_V | MOTORCTRL_FAULT_OC_W)
 
 typedef enum {
@@ -61,6 +63,7 @@ typedef enum {
     eMOTORCTRL_REQUEST_NONE = 0,
     eMOTORCTRL_REQUEST_OFFSET,
     eMOTORCTRL_REQUEST_START,
+    eMOTORCTRL_REQUEST_HOLD,
     eMOTORCTRL_REQUEST_STOP,
     eMOTORCTRL_REQUEST_CLEAR
 } eMotorCtrlRequest;
@@ -70,6 +73,8 @@ typedef struct {
     stBspAdcRaw raw;
     stFocMathAbc current;   /* Phase U/V/W in A, zero before the first offset */
     float vbus;             /* Bus voltage in V */
+    float theta;            /* Command angle in rad on this beat */
+    float ud;               /* Command d-axis voltage in V on this beat */
     bool currentValid;      /* Currents use the published offset */
 } stMotorCtrlSample;
 
@@ -91,6 +96,7 @@ stMotorCtrlSample motorCtrlGetSample(void);
 int8_t motorCtrlStartSampling(void);
 int8_t motorCtrlStopSampling(void);
 int8_t motorCtrlRequestStart(bool runAfterCalib);
+int8_t motorCtrlRequestHold(float thetaRad);
 int8_t motorCtrlRequestStop(void);
 int8_t motorCtrlRequestClear(void);
 int8_t motorCtrlRequestCapture(void);   /* MOTORCTRL_ERR_ADC_OFF or MOTORSCOPE_* */
