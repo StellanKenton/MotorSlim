@@ -35,7 +35,7 @@
 #define MOTORCTRL_ERR_CLEAR           (-16)     /* Not in FAULT or another request pending */
 #define MOTORCTRL_ERR_FREQUENCY       (-17)     /* Zero or outside the sampled frequency range */
 #define MOTORCTRL_ERR_ADC_STOP        (-18)     /* ADC stop bit did not clear in time */
-#define MOTORCTRL_ERR_VOLTAGE         (-19)     /* Hold voltage outside 1 .. MOTORCTRL_HOLD_UD_MAX_MV */
+#define MOTORCTRL_ERR_VOLTAGE         (-19)     /* Outside 1 .. MOTORCTRL_HOLD_UD_MAX_MV, or a step that does not rise */
 
 #define MOTORCTRL_CHARGE_TICKS        200U      /* 10 ms with all low sides on */
 /* d-axis voltage in the open-loop frame: always used by SPIN, the default for HOLD. */
@@ -46,6 +46,9 @@
 /* 2.5 V / 2.78 ohm (M1, multimeter) = 0.9 A at standstill: covers the 2 V the Rs and
    Ls tests need, stays below 1 A (normal heating) and the 1.8 A trip. */
 #define MOTORCTRL_HOLD_UD_MAX_MV      2500L
+/* STEP: 50 ms at each voltage. The rotor settles in about 20 ms and the capture keeps
+   10.2 ms before its trigger; the 41 ms after the trigger end inside the second part. */
+#define MOTORCTRL_STEP_TICKS          1000U
 #define MOTORCTRL_SPIN_RAMP_HZ_S      5L        /* Electrical Hz per second */
 #define MOTORCTRL_MILLIHZ_PER_HZ      1000U
 #define MOTORCTRL_TWO_PI              6.28318531f
@@ -74,6 +77,7 @@ typedef enum {
     eMOTORCTRL_REQUEST_START,
     eMOTORCTRL_REQUEST_HOLD,
     eMOTORCTRL_REQUEST_SPIN,
+    eMOTORCTRL_REQUEST_VOLTAGE_STEP,
     eMOTORCTRL_REQUEST_STOP,
     eMOTORCTRL_REQUEST_CLEAR
 } eMotorCtrlRequest;
@@ -107,6 +111,7 @@ int8_t motorCtrlStartSampling(void);
 int8_t motorCtrlStopSampling(void);
 int8_t motorCtrlRequestStart(bool runAfterCalib);
 int8_t motorCtrlRequestHold(float thetaRad, int32_t udMilliVolt);
+int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt);
 int8_t motorCtrlRequestSpin(int32_t targetMilliHz);  /* Signed electrical frequency */
 int8_t motorCtrlRequestStop(void);
 int8_t motorCtrlRequestClear(void);

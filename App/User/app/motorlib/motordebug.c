@@ -76,7 +76,7 @@ static int8_t motorDebugError(const char *command, int8_t result) {
         lReason = "expected nonzero electrical Hz below half the sampling rate in magnitude";
         break;
     case MOTORCTRL_ERR_VOLTAGE:
-        lReason = "hold voltage must be above 0 and within MOTORCTRL_HOLD_UD_MAX_MV";
+        lReason = "voltage must be above 0 and within MOTORCTRL_HOLD_UD_MAX_MV, and a step must rise";
         break;
     case MOTORCTRL_ERR_ADC_START:
         lReason = "ADC start failed";
@@ -147,6 +147,28 @@ static bool motorDebugParseHold(const char *text, long *degrees, long *milliVolt
         *milliVolt = strtol(lVoltage, &lEnd, MOTORDEBUG_DECIMAL_BASE);
     }
     return (*lEnd == '\0') && (*degrees >= -MOTORDEBUG_HOLD_DEG_LIMIT) && (*degrees <= MOTORDEBUG_HOLD_DEG_LIMIT);
+}
+
+/**
+* @brief  : Parse the two voltages of "motor step <mV1> <mV2>".
+* @param  : text Text after "step ".
+* @param  : from First voltage in mV.
+* @param  : to Second voltage in mV.
+* @return : True for exactly two unsigned whole numbers separated by one space.
+* @note   : motorCtrlRequestVoltageStep() checks the range and the order.
+**/
+static bool motorDebugParseStep(const char *text, long *from, long *to) {
+    char *lEnd;
+
+    if ((*text < '0') || (*text > '9')) {
+        return false;
+    }
+    *from = strtol(text, &lEnd, MOTORDEBUG_DECIMAL_BASE);
+    if ((lEnd[0] != ' ') || (lEnd[1] < '0') || (lEnd[1] > '9')) {
+        return false;
+    }
+    *to = strtol(&lEnd[1], &lEnd, MOTORDEBUG_DECIMAL_BASE);
+    return *lEnd == '\0';
 }
 
 /**
@@ -224,6 +246,21 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
         }
         return motorDebugShowResult(arguments, lResult);
     }
+    if (strncmp(arguments, "step ", strlen("step ")) == 0) {
+        long lFrom;
+        long lTo;
+        int8_t lResult;
+
+        if (!motorDebugParseStep(&arguments[strlen("step ")], &lFrom, &lTo)) {
+            return CONSOLE_STATUS_INVALID_ARGUMENT;
+        }
+        lResult = motorCtrlRequestVoltageStep((int32_t)lFrom, (int32_t)lTo);
+        if (lResult == MOTORCTRL_OK) {
+            LOG_I(gMotorDebugTag, "step requested: theta 0, ud %ld -> %ld mV, %lu beats each, capture on the step",
+                  lFrom, lTo, (unsigned long)MOTORCTRL_STEP_TICKS);
+        }
+        return motorDebugShowResult(arguments, lResult);
+    }
     if (strncmp(arguments, "spin ", strlen("spin ")) == 0) {
         const char *lHz = &arguments[strlen("spin ")];
         int32_t lMilliHz;
@@ -270,7 +307,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "[start | hold [deg [mV]] | spin <Hz> | stop | clear | adc on | adc off | offset | cap]", motorDebugConsoleMotor
+    "motor", "[start | hold [deg [mV]] | step <mV1> <mV2> | spin <Hz> | stop | clear | adc on | adc off | offset | cap]", motorDebugConsoleMotor
 };
 #endif
 

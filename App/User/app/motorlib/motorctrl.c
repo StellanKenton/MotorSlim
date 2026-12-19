@@ -35,12 +35,14 @@ static const char *const gMotorCtrlTag = "motorctrl";
 /* State machine: JEOS writes; the main loop reads and posts requests. */
 static volatile eMotorCtrlState gMotorCtrlState = eMOTORCTRL_IDLE;
 static volatile eMotorCtrlRequest gMotorCtrlRequest = eMOTORCTRL_REQUEST_NONE;
-static eMotorCtrlRequest gMotorCtrlStartup;     /* JEOS only: OFFSET, START, HOLD or SPIN */
+static eMotorCtrlRequest gMotorCtrlStartup;     /* JEOS only: the startup request taken in IDLE */
 static volatile float gMotorCtrlHoldThetaRequest; /* Main writes before posting HOLD */
 static float gMotorCtrlHoldTheta;               /* JEOS only: angle copied when HOLD is taken */
 static volatile float gMotorCtrlHoldUdRequest;  /* Main writes before posting HOLD */
-static float gMotorCtrlHoldUd;                  /* JEOS only: voltage copied when HOLD is taken */
-static uint32_t gMotorCtrlHoldTicks;            /* JEOS only: completed HOLD duty writes */
+static float gMotorCtrlHoldUd;                  /* JEOS only: copied with HOLD, or the first STEP voltage */
+static volatile float gMotorCtrlStepUdRequest;  /* Main writes before posting VOLTAGE_STEP */
+static float gMotorCtrlStepUd;                  /* JEOS only: second STEP voltage */
+static uint32_t gMotorCtrlHoldTicks;            /* JEOS only: completed HOLD or STEP duty writes */
 static uint32_t gMotorCtrlChargeTicks;          /* JEOS only */
 
 /* With Fs beats/s, one turn is Fs^2 counts. A step of Fs counts/beat
@@ -175,6 +177,29 @@ static void motorCtrlHold(stMotorCtrlSample *sample) {
 }
 
 /**
+* @brief  : Output the first voltage, then the second, along theta = 0, then stop.
+* @param  : sample This beat; theta and ud are filled in for the scope.
+* @return : None
+* @note   : JEOS only, in RUN. The first write of the second voltage triggers the
+*           capture, so as in HOLD the sample at t = 0 precedes the new voltage.
+**/
+static void motorCtrlVoltageStep(stMotorCtrlSample *sample) {
+    const bool lSecond = gMotorCtrlHoldTicks >= MOTORCTRL_STEP_TICKS;
+
+    if (gMotorCtrlHoldTicks >= (2U * MOTORCTRL_STEP_TICKS)) {
+        motorCtrlEnter(eMOTORCTRL_IDLE);
+        return;
+    }
+    if (!motorCtrlApplyVector(sample, gMotorCtrlHoldTheta, lSecond ? gMotorCtrlStepUd : gMotorCtrlHoldUd)) {
+        return;
+    }
+    if ((gMotorCtrlHoldTicks == MOTORCTRL_STEP_TICKS) && (motorScopeTriggerNow() != SCOPE_OK)) {
+        gMotorCtrlHoldCaptureMisses++;
+    }
+    gMotorCtrlHoldTicks++;
+}
+
+/**
 * @brief  : Ramp the signed electrical frequency and advance the vector one beat.
 * @param  : sample This beat, including measured VBUS.
 * @return : None
@@ -239,13 +264,15 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
     switch (gMotorCtrlState) {
     case eMOTORCTRL_IDLE:
         if ((lRequest == eMOTORCTRL_REQUEST_START) || (lRequest == eMOTORCTRL_REQUEST_HOLD) ||
-            (lRequest == eMOTORCTRL_REQUEST_SPIN) || (lRequest == eMOTORCTRL_REQUEST_OFFSET)) {
+            (lRequest == eMOTORCTRL_REQUEST_SPIN) || (lRequest == eMOTORCTRL_REQUEST_VOLTAGE_STEP) ||
+            (lRequest == eMOTORCTRL_REQUEST_OFFSET)) {
             gMotorCtrlStartup = lRequest;
             if (lRequest == eMOTORCTRL_REQUEST_SPIN) {
                 gMotorCtrlSpinTargetStep = gMotorCtrlSpinStepRequest;
-            } else if (lRequest == eMOTORCTRL_REQUEST_HOLD) {
+            } else if ((lRequest == eMOTORCTRL_REQUEST_HOLD) || (lRequest == eMOTORCTRL_REQUEST_VOLTAGE_STEP)) {
                 gMotorCtrlHoldTheta = gMotorCtrlHoldThetaRequest;
                 gMotorCtrlHoldUd = gMotorCtrlHoldUdRequest;
+                gMotorCtrlStepUd = gMotorCtrlStepUdRequest;
             }
             motorCtrlEnter(eMOTORCTRL_CALIB);
         }
@@ -270,6 +297,8 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
            (all low sides on, zero voltage) until STOP. */
         if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_HOLD) {
             motorCtrlHold(sample);
+        } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_VOLTAGE_STEP) {
+            motorCtrlVoltageStep(sample);
         } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_SPIN) {
             motorCtrlSpin(sample);
         } else if (gMotorCtrlStartup != eMOTORCTRL_REQUEST_START) {
@@ -435,13 +464,14 @@ int8_t motorCtrlStopSampling(void) {
 * @brief  : Post a startup request from IDLE.
 * @param  : request Startup operation.
 * @param  : holdThetaRad Angle for HOLD in rad.
-* @param  : holdUd Voltage for HOLD in V.
+* @param  : holdUd Voltage for HOLD, or the first one for VOLTAGE_STEP, in V.
+* @param  : stepUd Second voltage for VOLTAGE_STEP in V.
 * @param  : spinStep Signed target phase increment for SPIN.
 * @return : MOTORCTRL_OK, MOTORCTRL_ERR_STATE or MOTORCTRL_ERR_ADC_START.
 * @note   : Publish parameters and request together. A refused request cannot
 *           change the angle, voltage or frequency of an accepted operation.
 **/
-static int8_t motorCtrlPostStartup(eMotorCtrlRequest request, float holdThetaRad, float holdUd, int32_t spinStep) {
+static int8_t motorCtrlPostStartup(eMotorCtrlRequest request, float holdThetaRad, float holdUd, float stepUd, int32_t spinStep) {
     int8_t lRet = motorCtrlStartSampling();
     uint32_t lPrimask;
 
@@ -453,6 +483,7 @@ static int8_t motorCtrlPostStartup(eMotorCtrlRequest request, float holdThetaRad
     if ((gMotorCtrlState == eMOTORCTRL_IDLE) && (gMotorCtrlRequest == eMOTORCTRL_REQUEST_NONE)) {
         gMotorCtrlHoldThetaRequest = holdThetaRad;
         gMotorCtrlHoldUdRequest = holdUd;
+        gMotorCtrlStepUdRequest = stepUd;
         gMotorCtrlSpinStepRequest = spinStep;
         gMotorCtrlRequest = request;
     } else {
@@ -469,7 +500,7 @@ static int8_t motorCtrlPostStartup(eMotorCtrlRequest request, float holdThetaRad
 * @note   : Main loop only.
 **/
 int8_t motorCtrlRequestStart(bool runAfterCalib) {
-    return motorCtrlPostStartup(runAfterCalib ? eMOTORCTRL_REQUEST_START : eMOTORCTRL_REQUEST_OFFSET, 0.0f, 0.0f, 0);
+    return motorCtrlPostStartup(runAfterCalib ? eMOTORCTRL_REQUEST_START : eMOTORCTRL_REQUEST_OFFSET, 0.0f, 0.0f, 0.0f, 0);
 }
 
 /**
@@ -483,7 +514,23 @@ int8_t motorCtrlRequestHold(float thetaRad, int32_t udMilliVolt) {
     if ((udMilliVolt <= 0L) || (udMilliVolt > MOTORCTRL_HOLD_UD_MAX_MV)) {
         return MOTORCTRL_ERR_VOLTAGE;
     }
-    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_HOLD, thetaRad, (float)udMilliVolt / (float)MOTORCTRL_MV_PER_V, 0);
+    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_HOLD, thetaRad, (float)udMilliVolt / (float)MOTORCTRL_MV_PER_V, 0.0f, 0);
+}
+
+/**
+* @brief  : Post a rising d-axis voltage step at theta = 0, through CALIB and CHARGE.
+* @param  : fromMilliVolt First voltage in mV, above 0.
+* @param  : toMilliVolt Second voltage in mV, above the first, up to MOTORCTRL_HOLD_UD_MAX_MV.
+* @return : MOTORCTRL_ERR_VOLTAGE or the startup request result.
+* @note   : Main loop only. Each voltage lasts MOTORCTRL_STEP_TICKS, then RUN returns to
+*           IDLE by itself. Align the rotor with a hold at 0 degrees first.
+**/
+int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt) {
+    if ((fromMilliVolt <= 0L) || (toMilliVolt <= fromMilliVolt) || (toMilliVolt > MOTORCTRL_HOLD_UD_MAX_MV)) {
+        return MOTORCTRL_ERR_VOLTAGE;
+    }
+    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_VOLTAGE_STEP, 0.0f, (float)fromMilliVolt / (float)MOTORCTRL_MV_PER_V,
+                                (float)toMilliVolt / (float)MOTORCTRL_MV_PER_V, 0);
 }
 
 /**
@@ -499,7 +546,7 @@ int8_t motorCtrlRequestSpin(int32_t targetMilliHz) {
     if ((targetMilliHz == 0) || (targetMilliHz <= -lLimit) || (targetMilliHz >= lLimit)) {
         return MOTORCTRL_ERR_FREQUENCY;
     }
-    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_SPIN, 0.0f, 0.0f, targetMilliHz * lCountsPerMilliHz);
+    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_SPIN, 0.0f, 0.0f, 0.0f, targetMilliHz * lCountsPerMilliHz);
 }
 
 /**
@@ -706,7 +753,7 @@ static void motorCtrlReportEvents(void) {
     }
     if (lHoldCaptureMisses != gMotorCtrlSeenHoldCaptureMisses) {
         gMotorCtrlSeenHoldCaptureMisses = lHoldCaptureMisses;
-        LOG_W(gMotorCtrlTag, "hold capture rejected: scope busy or unavailable");
+        LOG_W(gMotorCtrlTag, "hold or step capture rejected: scope busy or unavailable");
     }
     if (lTripSeq != gMotorCtrlSeenTripSeq) {
         gMotorCtrlSeenTripSeq = lTripSeq;
