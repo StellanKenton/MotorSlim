@@ -121,14 +121,14 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 | `motor start` | 必要时启动 ADC，然后 CALIB → CHARGE → RUN。RUN 保持零占空比（下管全开）直到 `motor stop`。只在 IDLE 且没有挂起请求时接受；CALIB 结束时 VBUS 不在 11.5–17 V 内就停在 CALIB、不开 MOE（欠压在 MOE 关时不跳闸，用 `motor stop` 退出）；过压持续 1 ms 照常跳 FAULT |
 | `motor hold [deg [mV]]` | 静止电压矢量（S1 第 ⑨ 步，S2 第 ② 步加电压参数）。和 `motor start` 一样经 CALIB → CHARGE 进 RUN，然后每拍以 θ = deg（电角度，整数，−360 到 360，省略为 0）、ud = mV（整数，1 到 2500，省略为 1000；超出范围拒绝）、uq = 0 做逆 Park + SVPWM（vdc 用当拍实测 VBUS）写 CCR，1 s（20000 拍）后自动回 IDLE、关 MOE。第一次写 CCR 的那一拍触发抓取，t = 0 那个点是加电压前采的：新 CCR 在下一个谷底才装入，电压比 t = 0 晚 25 µs。抓取忙时不顺延，主循环打印 `hold or step capture rejected`。默认电压、上限和时长见 `motorctrl.h` 的 `MOTORCTRL_OPEN_LOOP_UD_MV`、`MOTORCTRL_HOLD_UD_MAX_MV` 和 `MOTORCTRL_HOLD_SECONDS`；用 `msupper.grab --command "motor hold 0 2000"` 接收抓取 |
 | `motor step <mV1> <mV2>` | d 轴电压阶跃（S2 第 ④ 步，测 Ls）。经 CALIB → CHARGE 进 RUN，在 θ = 0 先输出 mV1 50 ms，再跳到 mV2 50 ms，然后自动回 IDLE、关 MOE。要求 0 < mV1 < mV2 ≤ 2500。**第一次写 mV2 占空比的那一拍**触发抓取，t = 0 那个点仍是跳变前采的，新电压从 t = 25 µs 开始。先用 `motor hold 0` 把转子对齐到 0°。时长见 `motorctrl.h` 的 `MOTORCTRL_STEP_TICKS`；用 `msupper.grab --command "motor step 1000 2000"` 接收抓取 |
-| `motor spin <Hz>` | 从 IDLE 经 CALIB、CHARGE 进入 RUN，ud = 1 V，uq = 0。电频率从零按 5 Hz/s 爬升到目标后保持。支持正负十进制数，最多三位小数，负数反转。例如 `motor spin 5`、`motor spin -2.5`。运行中换向或改速先发 `motor stop`。拒绝 0 Hz 和绝对值达到采样率一半的输入。开环给定频率不代表转子实测转速 |
+| `motor spin <Hz> [mV/Hz]` | V/F 开环旋转（S2 第 ⑥ 步）。从 IDLE 经 CALIB、CHARGE 进入 RUN，ud = 1 V + 斜率 × 当前电频率的绝对值，uq = 0。斜率省略为 22 mV/Hz（2π × 0.0035 Wb，抵消 2804 的反电动势），写 0 则电压固定 1 V；目标频率对应的 ud 超过 2500 mV 就拒绝（22 mV/Hz 时约 68 Hz）。**失步时相电流低于 1.8 A 的过流阈值，保护不会跳闸**，要有人看着，异常就 `motor stop`。电频率从零按 5 Hz/s 爬升到目标后保持。支持正负十进制数，最多三位小数，负数反转。例如 `motor spin 50`、`motor spin -2.5`、`motor spin 50 0`。运行中换向或改速先发 `motor stop`。拒绝 0 Hz 和绝对值达到采样率一半的输入。开环给定频率不代表转子实测转速 |
 | `motor stop` | 中止 CALIB / CHARGE / RUN，下一拍直接清 MOE，回到 IDLE，不做减速。FAULT 时拒绝（输出已经关了，用 `motor clear`） |
 | `motor clear` | 在 FAULT 时请求清除，结果由主循环打印（`fault cleared to IDLE` 或拒绝原因） |
 | `motor adc on\|off` | 启动或停止 TIM1 触发的 ADC 采样。`off` 只在 IDLE 且没有挂起请求时接受，等 ADC 停止最多 1 ms（超时报 `ADC stop timed out`）；停的那一拍恰好跳闸时会重新启动 ADC 并拒绝（FAULT 后还要靠中断抓波形和判断清除条件） |
 | `motor offset` | 只做 CALIB：MOE = 0 时采 U、V、W、VBUS 各 1024 点，完成后回到 IDLE，打印三相偏置和标准差、VBUS 的均值和标准差（counts 和按实测 VDDA 换算的伏特）。只在 IDLE 时接受 |
 | `motor cap` | ADC 运行且 `FOCDEBUG_FAST_LOOP_ENABLE` = 0 时，手动触发一次 1024 点（50 µs/点，触发前 204 点 = 10.2 ms）的 `ia,ib,ic,vbus,theta,ud`；`theta`、`ud` 在 `motor hold`、`motor step` 和 `motor spin` 的 RUN 里是命令值，其他时候为 0。抓取一直 armed，触发前历史还没写满时等写满再触发；已有手动请求、正在抓或正在上传时拒绝。用 `msupper.grab --command "motor cap"` 接收；跳闸自动触发的抓取也按同样方式上传 |
 
-`motorCtrlRequestSpin()` 仅供主循环调用，参数为带符号的电频率（mHz）。ADC 中断在 IDLE 接收请求时保存目标值。每次进入 RUN 都从零相位、零频率开始，每拍更新频率并回绕相位，转换成 [0, 2π) rad 后与 HOLD 共用逆 Park 和基于实测 VBUS 的 SVPWM。20 kHz 下每拍频率增量为 0.00025 Hz，1 s 到达 ±5 Hz。可在旋转期间用 `motor cap` 手动抓取。
+`motorCtrlRequestSpin()` 仅供主循环调用，参数为带符号的电频率（mHz）和 V/F 斜率（mV/Hz）。ADC 中断在 IDLE 接收请求时保存目标值。每次进入 RUN 都从零相位、零频率开始，每拍更新频率并回绕相位，转换成 [0, 2π) rad 后与 HOLD 共用逆 Park 和基于实测 VBUS 的 SVPWM。20 kHz 下每拍频率增量为 0.00025 Hz，1 s 到达 ±5 Hz。可在旋转期间用 `motor cap` 手动抓取。
 
 第 ④、⑤ 步分别在 11 V、12 V、13 V 下执行 `motor offset` 并记录输出：三相偏置和标准差看第 ④ 步，VBUS 和电源面板读数比较看第 ⑤ 步（相差 < 0.2 V）。测量时 J-Link 不要给板子供电（只连 SWD 数据线）：J-Link 供电会把 +3.3V 顶到约 3.44 V，相电流噪声从约 0.7 LSB 增加到约 4 LSB，VBUS 也读偏。
 

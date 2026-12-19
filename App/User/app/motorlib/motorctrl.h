@@ -35,10 +35,10 @@
 #define MOTORCTRL_ERR_CLEAR           (-16)     /* Not in FAULT or another request pending */
 #define MOTORCTRL_ERR_FREQUENCY       (-17)     /* Zero or outside the sampled frequency range */
 #define MOTORCTRL_ERR_ADC_STOP        (-18)     /* ADC stop bit did not clear in time */
-#define MOTORCTRL_ERR_VOLTAGE         (-19)     /* Outside 1 .. MOTORCTRL_HOLD_UD_MAX_MV, or a step that does not rise */
+#define MOTORCTRL_ERR_VOLTAGE         (-19)     /* Above MOTORCTRL_HOLD_UD_MAX_MV, not positive, or a step that does not rise */
 
 #define MOTORCTRL_CHARGE_TICKS        200U      /* 10 ms with all low sides on */
-/* d-axis voltage in the open-loop frame: always used by SPIN, the default for HOLD. */
+/* d-axis voltage in the open-loop frame: SPIN at 0 Hz, the default for HOLD. */
 #define MOTORCTRL_OPEN_LOOP_UD_MV     1000L
 #define MOTORCTRL_OPEN_LOOP_UD_V      ((float)MOTORCTRL_OPEN_LOOP_UD_MV / (float)MOTORCTRL_MV_PER_V)
 #define MOTORCTRL_OPEN_LOOP_UQ_V      0.0f
@@ -50,6 +50,9 @@
    10.2 ms before its trigger; the 41 ms after the trigger end inside the second part. */
 #define MOTORCTRL_STEP_TICKS          1000U
 #define MOTORCTRL_SPIN_RAMP_HZ_S      5L        /* Electrical Hz per second */
+/* SPIN V/F slope: 2*pi * 0.0035 Wb = 22 mV per electrical Hz cancels the back-EMF (2804). */
+#define MOTORCTRL_SPIN_MV_PER_HZ      22L
+#define MOTORCTRL_SPIN_MV_PER_HZ_MAX  1000L     /* Input sanity bound, far above any motor used here */
 #define MOTORCTRL_MILLIHZ_PER_HZ      1000U
 #define MOTORCTRL_TWO_PI              6.28318531f
 
@@ -112,7 +115,7 @@ int8_t motorCtrlStopSampling(void);
 int8_t motorCtrlRequestStart(bool runAfterCalib);
 int8_t motorCtrlRequestHold(float thetaRad, int32_t udMilliVolt);
 int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt);
-int8_t motorCtrlRequestSpin(int32_t targetMilliHz);  /* Signed electrical frequency */
+int8_t motorCtrlRequestSpin(int32_t targetMilliHz, int32_t milliVoltPerHz);  /* Signed electrical frequency */
 int8_t motorCtrlRequestStop(void);
 int8_t motorCtrlRequestClear(void);
 int8_t motorCtrlRequestCapture(void);   /* MOTORCTRL_ERR_ADC_OFF or MOTORSCOPE_* */
