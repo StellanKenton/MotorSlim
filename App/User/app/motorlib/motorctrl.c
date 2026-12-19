@@ -6,8 +6,8 @@
 *             scope -> timing. Ownership:
 *             - JEOS alone changes the state, MOE, CCR1-3 and the fault record.
 *             - The main loop posts at most one request; JEOS consumes it on the next
-*               beat, also when it rejects it or trips. A request's argument (the
-*               hold angle) is written before the request, in the same masked section.
+*               beat, also when it rejects it or trips. A request's arguments
+*               are written before the request, in the same masked section.
 *             - JEOS reports back through sequence counters; only the main loop
 *               advances the matching "seen" copies.
 *             - The main loop publishes a new offset with IRQs masked.
@@ -38,6 +38,8 @@ static volatile eMotorCtrlRequest gMotorCtrlRequest = eMOTORCTRL_REQUEST_NONE;
 static eMotorCtrlRequest gMotorCtrlStartup;     /* JEOS only: OFFSET, START, HOLD or SPIN */
 static volatile float gMotorCtrlHoldThetaRequest; /* Main writes before posting HOLD */
 static float gMotorCtrlHoldTheta;               /* JEOS only: angle copied when HOLD is taken */
+static volatile float gMotorCtrlHoldUdRequest;  /* Main writes before posting HOLD */
+static float gMotorCtrlHoldUd;                  /* JEOS only: voltage copied when HOLD is taken */
 static uint32_t gMotorCtrlHoldTicks;            /* JEOS only: completed HOLD duty writes */
 static uint32_t gMotorCtrlChargeTicks;          /* JEOS only */
 
@@ -129,21 +131,22 @@ static void motorCtrlTrip(uint32_t mask, const stMotorCtrlSample *sample) {
 * @brief  : Apply the open-loop voltage at the requested electrical angle.
 * @param  : sample Converted measurements and command channels for this beat.
 * @param  : theta Electrical angle in rad.
+* @param  : ud Voltage in V along that angle.
 * @return : True after writing all three duties, false after a calculation trip.
 * @note   : JEOS only. Both modes use the measured bus voltage.
 **/
-static bool motorCtrlApplyVector(stMotorCtrlSample *sample, float theta) {
+static bool motorCtrlApplyVector(stMotorCtrlSample *sample, float theta, float ud) {
     stFocMathAlphaBeta lVoltage;
     stFocMathAbc lDuty;
 
-    if ((focMathInvPark(MOTORCTRL_OPEN_LOOP_UD_V, MOTORCTRL_OPEN_LOOP_UQ_V, theta, &lVoltage) != FOCMATH_OK) ||
+    if ((focMathInvPark(ud, MOTORCTRL_OPEN_LOOP_UQ_V, theta, &lVoltage) != FOCMATH_OK) ||
         (focMathSvpwm(lVoltage.alpha, lVoltage.beta, sample->vbus, &lDuty) != FOCMATH_OK)) {
         motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
         return false;
     }
     bspPwmSetDuty(lDuty.a, lDuty.b, lDuty.c);
     sample->theta = theta;
-    sample->ud = MOTORCTRL_OPEN_LOOP_UD_V;
+    sample->ud = ud;
     return true;
 }
 
@@ -161,7 +164,7 @@ static void motorCtrlHold(stMotorCtrlSample *sample) {
         motorCtrlEnter(eMOTORCTRL_IDLE);
         return;
     }
-    if (!motorCtrlApplyVector(sample, gMotorCtrlHoldTheta)) {
+    if (!motorCtrlApplyVector(sample, gMotorCtrlHoldTheta, gMotorCtrlHoldUd)) {
         return;
     }
     if ((gMotorCtrlHoldTicks == 0U) && (motorScopeTriggerNow() != SCOPE_OK)) {
@@ -198,7 +201,7 @@ static void motorCtrlSpin(stMotorCtrlSample *sample) {
     }
     lTheta = (float)gMotorCtrlSpinPhase * (MOTORCTRL_TWO_PI / (float)lTurn);
     /* A phase just below one turn can round to 2*pi in single precision. */
-    (void)motorCtrlApplyVector(sample, (lTheta < MOTORCTRL_TWO_PI) ? lTheta : 0.0f);
+    (void)motorCtrlApplyVector(sample, (lTheta < MOTORCTRL_TWO_PI) ? lTheta : 0.0f, MOTORCTRL_OPEN_LOOP_UD_V);
 }
 
 /**
@@ -242,6 +245,7 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
                 gMotorCtrlSpinTargetStep = gMotorCtrlSpinStepRequest;
             } else if (lRequest == eMOTORCTRL_REQUEST_HOLD) {
                 gMotorCtrlHoldTheta = gMotorCtrlHoldThetaRequest;
+                gMotorCtrlHoldUd = gMotorCtrlHoldUdRequest;
             }
             motorCtrlEnter(eMOTORCTRL_CALIB);
         }
@@ -431,12 +435,13 @@ int8_t motorCtrlStopSampling(void) {
 * @brief  : Post a startup request from IDLE.
 * @param  : request Startup operation.
 * @param  : holdThetaRad Angle for HOLD in rad.
+* @param  : holdUd Voltage for HOLD in V.
 * @param  : spinStep Signed target phase increment for SPIN.
 * @return : MOTORCTRL_OK, MOTORCTRL_ERR_STATE or MOTORCTRL_ERR_ADC_START.
 * @note   : Publish parameters and request together. A refused request cannot
-*           change the angle or frequency of an accepted operation.
+*           change the angle, voltage or frequency of an accepted operation.
 **/
-static int8_t motorCtrlPostStartup(eMotorCtrlRequest request, float holdThetaRad, int32_t spinStep) {
+static int8_t motorCtrlPostStartup(eMotorCtrlRequest request, float holdThetaRad, float holdUd, int32_t spinStep) {
     int8_t lRet = motorCtrlStartSampling();
     uint32_t lPrimask;
 
@@ -447,6 +452,7 @@ static int8_t motorCtrlPostStartup(eMotorCtrlRequest request, float holdThetaRad
     __disable_irq();
     if ((gMotorCtrlState == eMOTORCTRL_IDLE) && (gMotorCtrlRequest == eMOTORCTRL_REQUEST_NONE)) {
         gMotorCtrlHoldThetaRequest = holdThetaRad;
+        gMotorCtrlHoldUdRequest = holdUd;
         gMotorCtrlSpinStepRequest = spinStep;
         gMotorCtrlRequest = request;
     } else {
@@ -463,17 +469,21 @@ static int8_t motorCtrlPostStartup(eMotorCtrlRequest request, float holdThetaRad
 * @note   : Main loop only.
 **/
 int8_t motorCtrlRequestStart(bool runAfterCalib) {
-    return motorCtrlPostStartup(runAfterCalib ? eMOTORCTRL_REQUEST_START : eMOTORCTRL_REQUEST_OFFSET, 0.0f, 0);
+    return motorCtrlPostStartup(runAfterCalib ? eMOTORCTRL_REQUEST_START : eMOTORCTRL_REQUEST_OFFSET, 0.0f, 0.0f, 0);
 }
 
 /**
 * @brief  : Post a hold request: CALIB, CHARGE, then the hold vector for the hold time.
 * @param  : thetaRad Electrical angle of the voltage vector in rad.
-* @return : MOTORCTRL_OK, MOTORCTRL_ERR_STATE or MOTORCTRL_ERR_ADC_START.
-* @note   : Main loop only. RUN returns to IDLE by itself after MOTORCTRL_HOLD_SECONDS.
+* @param  : udMilliVolt Voltage in mV, 1 to MOTORCTRL_HOLD_UD_MAX_MV.
+* @return : MOTORCTRL_ERR_VOLTAGE or the startup request result.
+* @note   : Main loop only. Check the range before arming the ADC. RUN returns to IDLE by itself after MOTORCTRL_HOLD_SECONDS.
 **/
-int8_t motorCtrlRequestHold(float thetaRad) {
-    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_HOLD, thetaRad, 0);
+int8_t motorCtrlRequestHold(float thetaRad, int32_t udMilliVolt) {
+    if ((udMilliVolt <= 0L) || (udMilliVolt > MOTORCTRL_HOLD_UD_MAX_MV)) {
+        return MOTORCTRL_ERR_VOLTAGE;
+    }
+    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_HOLD, thetaRad, (float)udMilliVolt / (float)MOTORCTRL_MV_PER_V, 0);
 }
 
 /**
@@ -489,7 +499,7 @@ int8_t motorCtrlRequestSpin(int32_t targetMilliHz) {
     if ((targetMilliHz == 0) || (targetMilliHz <= -lLimit) || (targetMilliHz >= lLimit)) {
         return MOTORCTRL_ERR_FREQUENCY;
     }
-    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_SPIN, 0.0f, targetMilliHz * lCountsPerMilliHz);
+    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_SPIN, 0.0f, 0.0f, targetMilliHz * lCountsPerMilliHz);
 }
 
 /**

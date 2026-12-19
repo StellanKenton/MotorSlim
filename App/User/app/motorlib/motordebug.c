@@ -75,6 +75,9 @@ static int8_t motorDebugError(const char *command, int8_t result) {
     case MOTORCTRL_ERR_FREQUENCY:
         lReason = "expected nonzero electrical Hz below half the sampling rate in magnitude";
         break;
+    case MOTORCTRL_ERR_VOLTAGE:
+        lReason = "hold voltage must be above 0 and within MOTORCTRL_HOLD_UD_MAX_MV";
+        break;
     case MOTORCTRL_ERR_ADC_START:
         lReason = "ADC start failed";
         break;
@@ -115,15 +118,18 @@ static int8_t motorDebugShowResult(const char *command, int8_t result) {
 }
 
 /**
-* @brief  : Parse the optional angle of "motor hold [deg]".
-* @param  : text Text after "hold": empty, or one space and whole degrees.
+* @brief  : Parse the optional arguments of "motor hold [deg [mV]]".
+* @param  : text Text after "hold": empty, or one space and the arguments.
 * @param  : degrees Parsed angle, 0 when omitted.
-* @return : True if the text is empty or a whole number within +-MOTORDEBUG_HOLD_DEG_LIMIT.
+* @param  : milliVolt Parsed voltage, MOTORCTRL_OPEN_LOOP_UD_MV when omitted.
+* @return : True for whole numbers with the angle within +-MOTORDEBUG_HOLD_DEG_LIMIT.
+* @note   : motorCtrlRequestHold() checks the voltage range.
 **/
-static bool motorDebugParseHoldDeg(const char *text, long *degrees) {
+static bool motorDebugParseHold(const char *text, long *degrees, long *milliVolt) {
     char *lEnd;
 
     *degrees = 0L;
+    *milliVolt = MOTORCTRL_OPEN_LOOP_UD_MV;
     if (text[0] == '\0') {
         return true;
     }
@@ -131,6 +137,15 @@ static bool motorDebugParseHoldDeg(const char *text, long *degrees) {
         return false;
     }
     *degrees = strtol(&text[1], &lEnd, MOTORDEBUG_DECIMAL_BASE);
+    if (*lEnd == ' ') {
+        const char *lVoltage = &lEnd[1];
+
+        /* Digits only: a negative voltage is the same vector as deg + 180. */
+        if ((*lVoltage < '0') || (*lVoltage > '9')) {
+            return false;
+        }
+        *milliVolt = strtol(lVoltage, &lEnd, MOTORDEBUG_DECIMAL_BASE);
+    }
     return (*lEnd == '\0') && (*degrees >= -MOTORDEBUG_HOLD_DEG_LIMIT) && (*degrees <= MOTORDEBUG_HOLD_DEG_LIMIT);
 }
 
@@ -196,16 +211,16 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
     }
     if (strncmp(arguments, "hold", strlen("hold")) == 0) {
         long lDeg;
+        long lMilliVolt;
         int8_t lResult;
 
-        if (!motorDebugParseHoldDeg(&arguments[strlen("hold")], &lDeg)) {
+        if (!motorDebugParseHold(&arguments[strlen("hold")], &lDeg, &lMilliVolt)) {
             return CONSOLE_STATUS_INVALID_ARGUMENT;
         }
-        lResult = motorCtrlRequestHold((float)lDeg * MOTORDEBUG_RAD_PER_DEG);
+        lResult = motorCtrlRequestHold((float)lDeg * MOTORDEBUG_RAD_PER_DEG, (int32_t)lMilliVolt);
         if (lResult == MOTORCTRL_OK) {
-            LOG_I(gMotorDebugTag, "hold requested: theta %ld deg, ud %lu mV, %lu s, capture on the first beat",
-                  lDeg, (unsigned long)(MOTORCTRL_OPEN_LOOP_UD_V * MOTORCTRL_MV_PER_V),
-                  (unsigned long)MOTORCTRL_HOLD_SECONDS);
+            LOG_I(gMotorDebugTag, "hold requested: theta %ld deg, ud %ld mV, %lu s, capture on the first beat",
+                  lDeg, lMilliVolt, (unsigned long)MOTORCTRL_HOLD_SECONDS);
         }
         return motorDebugShowResult(arguments, lResult);
     }
@@ -219,8 +234,8 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
         }
         lResult = motorCtrlRequestSpin(lMilliHz);
         if (lResult == MOTORCTRL_OK) {
-            LOG_I(gMotorDebugTag, "spin requested: %s electrical Hz, ramp %ld Hz/s, ud %lu mV",
-                  lHz, MOTORCTRL_SPIN_RAMP_HZ_S, (unsigned long)(MOTORCTRL_OPEN_LOOP_UD_V * MOTORCTRL_MV_PER_V));
+            LOG_I(gMotorDebugTag, "spin requested: %s electrical Hz, ramp %ld Hz/s, ud %ld mV",
+                  lHz, MOTORCTRL_SPIN_RAMP_HZ_S, MOTORCTRL_OPEN_LOOP_UD_MV);
         }
         return motorDebugShowResult(arguments, lResult);
     }
@@ -255,7 +270,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "[start | hold [deg] | spin <Hz> | stop | clear | adc on | adc off | offset | cap]", motorDebugConsoleMotor
+    "motor", "[start | hold [deg [mV]] | spin <Hz> | stop | clear | adc on | adc off | offset | cap]", motorDebugConsoleMotor
 };
 #endif
 
