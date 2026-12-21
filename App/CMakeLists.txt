@@ -64,6 +64,7 @@ set(USER_INCLUDES
     ${USER_DIR}/app/sensor
     ${USER_DIR}/app/system
     ${USER_DIR}/bsp
+    ${USER_DIR}/module/as5600
     ${USER_DIR}/module/console
     ${USER_DIR}/module/log
     ${USER_DIR}/module/scope
@@ -84,6 +85,8 @@ set(USER_SOURCES
     ${USER_DIR}/app/motorlib/motorstats.c
     ${USER_DIR}/app/motorlib/motortiming.c
     ${USER_DIR}/app/safety/safetytask.c
+    ${USER_DIR}/app/sensor/rotorspeed.c
+    ${USER_DIR}/app/sensor/sensordebug.c
     ${USER_DIR}/app/sensor/sensortask.c
     ${USER_DIR}/app/system/systemtask.c
     ${USER_DIR}/app/system/sysdebug.c
@@ -91,8 +94,10 @@ set(USER_SOURCES
     ${USER_DIR}/bsp/bspbutton.c
     ${USER_DIR}/bsp/bspclock.c
     ${USER_DIR}/bsp/bspfasttick.c
+    ${USER_DIR}/bsp/bspi2c.c
     ${USER_DIR}/bsp/bsppwm.c
     ${USER_DIR}/bsp/bsptick.c
+    ${USER_DIR}/module/as5600/as5600.c
     ${USER_DIR}/module/console/console.c
     ${USER_DIR}/module/console/portconsole.c
     ${USER_DIR}/module/log/log.c

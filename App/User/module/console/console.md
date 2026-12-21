@@ -62,6 +62,7 @@ ISR 中一律禁止调用。处理函数签名 `int8_t handler(const char *argum
 | `time` | 同上 | 运行时间和 SYSCLK |
 | `task` / `task reset` | 同上 | 各任务周期、运行次数、最长执行时间（us，DWT 计时）；`reset` 清零 |
 | `foc bench` / `foc vec` / `foc scope [on\|off]` | `app/motorlib/focdebug.c`（由 system 任务 init 注册） | focmath 耗时、固定向量占空比、Ozone 观察变量开关，见 [App README](../../../README.md) 第 4 节 |
+| `sensor` / `sensor watch` | `app/sensor/sensordebug.c`（由 sensor 任务 init 注册） | AS5600 状态、角度和转速，见 [App README](../../../README.md) 第 4 节 |
 
 新增模块命令：在模块自己的 `xxxdebug.c` 里放 `static const stConsoleCommand` 表，在模块 init 里调用 `consoleRegisterCommand()`，用 `#if CONSOLE_ENABLE` 包住。`help` 保留给 system。
 

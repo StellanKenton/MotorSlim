@@ -11,7 +11,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | 构建 | CMake + Ninja + arm-none-eabi-gcc |
 | 时钟 / 频率 | SYSCLK 170 MHz（range 1 boost）；PWM 20 kHz 中心对齐，电流环 20 kHz（待实现） |
 | PWM（TIM1） | ARR 4250 中心对齐模式 1；CHx / CHxN 高有效；死区 DTG 34 = 200 ns（示波器实测确认 FD6288 自带死区叠加在 TIM1 死区上，按手册最坏值加余量取）；MOE = 0 时六路输出都为低（OSSI = 1）；调试器暂停内核时 TIM1 冻结、输出关闭。见 `bsppwm.*` |
-| 位置传感器 | AS5600（I2C1，待实现） |
+| 位置传感器 | AS5600（I2C1，400 kHz，中断收发，1 kHz 读 RAW ANGLE），驱动见 [as5600.md](User/module/as5600/as5600.md)。机械角和转速已有（M 法），2026-12-21 已上板验证，还没有接入电机控制 |
 | 日志 | `LOG_*` → SEGGER RTT 通道 0 |
 | 调试命令行 | console，RTT 下行通道 0 输入，回复走 `LOG_*`，见 [console.md](User/module/console/console.md) |
 | 实时曲线（波形采集统一按此） | scope，二进制帧走 RTT 上行通道 1，电脑端用 [Upper](../Upper/README.md) 画图，见 [scope.md](User/module/scope/scope.md)。两条路：**1 kHz 连续流**看慢变量和稳态（id/iq、转速、电压）：控制中断里每 20 拍取平均后 `scopeQueuePush()`，角度类量取最新值不平均；**20 kHz 触发抓取**看快过程（电流环阶跃、振荡、高速相电流）：控制中断里 `scopeCaptureSample()`，在施加阶跃的同一拍先 `scopeCaptureTrigger()`，抓满后由 comm 任务上传。2026-12-14 实测两条路同时跑都不丢帧，连续流只占 RTT 上限（约 200 KB/s）的 16%，见 [Upper/README.md](../Upper/README.md) 2.2 节。Ozone 采样和串口不作为看波形的手段 |
@@ -31,18 +31,19 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | `Firmware/` | 厂商代码，保持原样（见第 5 节） |
 | `User/app/` | `main.*` 启动流程、任务表和主循环；`taskmanager.*` 周期任务调度与统计（文件模板） |
 | `User/app/safety/` | `safetytask.*` 软件保护：母线电压、温度、传感器合理性 |
-| `User/app/sensor/` | `sensortask.*` 传感器采集：AS5600 位置、母线电压和温度等慢速模拟量，滤波后供其他任务使用 |
+| `User/app/sensor/` | `sensortask.*` 每 1 ms 取一次 AS5600 角度，发布机械角、多圈位置和转速（`sensorGetMotion()`，仅主循环）；`rotorspeed.*` 角度展开和 M 法测速（16 ms 滑动窗口），不 include 芯片头文件；`sensordebug.*` 提供 `sensor` 命令。温度等慢速模拟量待实现 |
 | `User/app/comm/` | `commtask.*` 上位机链路：现在调 `focDebugRun()` 把 scope 连续流和抓取上传出去；以后 USART3 收发、协议解析、遥测 |
 | `User/app/alarm/` | `alarmtask.*` 故障收集、消抖、锁存、处理动作 |
 | `User/app/system/` | `systemtask.*` 系统状态；`sysdebug.*` 系统 console 命令 |
 | `User/app/background/` | `backgroundtask.*` 最低优先级杂务：轮询 console |
 | `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`motorctrl.*` 注册 ADC JEOS 回调：保存最新的四路原始采样，offset 生效后换算三相电流（A），每拍跑保护判断和状态机（IDLE / CALIB / CHARGE / RUN / FAULT），RUN 时 `motor hold`、`motor step` 和 `motor spin` 分别输出静止、阶跃和旋转电压矢量（逆 Park + SVPWM），`motor start` 保持零占空比，并提供主循环的请求接口；中断里用到的几块各自成文件：`motorprotect.*` 过流 / 欠压 / 过压阈值和消抖，`motorstats.*` 四路 1024 点均值和标准差（offset 来源），`motorscope.*` scope 连续流和抓取，`motortiming.*` 中断耗时统计；`motordebug.*` 提供 `motor` 命令，向状态机提交请求并显示状态。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比、scope 测试）；`FOCDEBUG_FAST_LOOP_ENABLE` = 1 时，TIM6 20 kHz 快速中断里跑 50 Hz 开环电压矢量和一相 RL 模型（2.55 Ω、0.9 mH），产生 scope 连续流、抓取数据和 Ozone 观察变量 `gFocDebugScope`；默认 0，不启动 TIM6、不配置 scope |
-| `User/bsp/` | 板级：`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数，`bspfasttick.*` TIM6 快速周期中断（默认 20 kHz，优先级 1，回调里不能调 RTT；现在只有 focdebug 在开关为 1 时使用），`bsppwm.*` TIM1 三相互补 PWM（启动时输出关闭），`bspbutton.*` SW1 按键输入（PC10，高有效，板上下拉和 RC 消抖，软件消抖在主循环） |
+| `User/bsp/` | 板级：`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数，`bspfasttick.*` TIM6 快速周期中断（默认 20 kHz，优先级 1，回调里不能调 RTT；现在只有 focdebug 在开关为 1 时使用），`bsppwm.*` TIM1 三相互补 PWM（启动时输出关闭），`bspi2c.*` I2C1 主机（PA15 / PB9，400 kHz，中断优先级 3，带超时和总线恢复），`bspbutton.*` SW1 按键输入（PC10，高有效，板上下拉和 RC 消抖，软件消抖在主循环） |
+| `User/module/as5600/` | AS5600 磁编码器驱动：滤波配置、带时间戳的非阻塞读角度、掉线重连，见 [as5600.md](User/module/as5600/as5600.md) |
 | `User/module/log/` | 日志 core + RTT port，见 [log.md](User/module/log/log.md) |
 | `User/module/console/` | 调试命令行 core + RTT port，见 [console.md](User/module/console/console.md) |
 | `User/module/scope/` | 上位机实时曲线 core + RTT 通道 1 port，见 [scope.md](User/module/scope/scope.md) |
 
-`User/` 分层：`app`（应用和调度）→ `module`（与芯片无关的功能模块，含 port）→ `bsp`（直接操作 LL 的板级代码）。上层可以调用下层，下层不调用上层。后续外设驱动（TIM1、ADC、OPAMP、I2C、USART）放在 `User/bsp/`。
+`User/` 分层：`app`（应用和调度）→ `module`（与芯片无关的功能模块，含 port）→ `bsp`（直接操作 LL 的板级代码）。上层可以调用下层，下层不调用上层。后续外设驱动（USART 等）放在 `User/bsp/`。
 
 ## 3. 任务
 
@@ -50,7 +51,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 
 | 顺序 | 任务 | 周期 | 职责 | 现状 |
 |---|---|---|---|---|
-| 1 | sensor | 1 ms | 读 AS5600、慢速模拟量（母线电压、温度），滤波后发布 | 空壳 |
+| 1 | sensor | 1 ms | 读 AS5600，算机械角和转速；慢速模拟量（温度） | 只有 AS5600 |
 | 2 | safety | 5 ms | 慢速保护量检查，故障报给 alarm | 空壳 |
 | 3 | comm | 2 ms | USART3 收发、协议、遥测；现在先跑 `focDebugRun()`（scope 队列出队、抓取上传） | 只有 scope 上传 |
 | 4 | alarm | 10 ms | 故障收集、消抖、锁存、处理动作 | 空壳 |
@@ -111,6 +112,13 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 | `foc cap` | 打印抓取状态、编号、点数、上传次数、放弃次数和上次上传耗时 / 字节数 |
 | `foc flood [on\|off]` | 在主循环里尽量写满 scope 链路，测 RTT 吞吐上限；`off` 时打印发出的帧数和用时。测试期间连续流暂停，`off` 后恢复 |
 
+`sensor` 命令（S3）：
+
+| 命令 | 作用 |
+|---|---|
+| `sensor` | 打印 AS5600 是否在线、成功 / 失败次数、连接次数、最后一次错误码；在线时再打印磁铁状态、AGC、磁场强度、CONF，以及原始角度、毫度、多圈位置和转速（0.1 rpm）。开机时没接传感器不会报日志，用这条命令看 |
+| `sensor watch` | 开关每 100 ms 一行的角度和转速，手转电机时用 |
+
 `motor` 命令（S1 第 ⑧ 步起由状态机管理）。ADC 运行时，状态、MOE 和 CCR1–3 只由 ADC 中断改，主循环（console、SW1）只提交请求，中断在下一拍处理。状态：IDLE → CALIB（测 offset，MOE = 0，CCR 预置 0）→ CHARGE（CCR = 0、MOE = 1，200 拍 = 10 ms 给自举电容充电）→ RUN；任何状态下保护跳闸都进 FAULT。RUN 做什么由启动请求决定：`motor hold` 输出静止电压矢量，`motor step` 输出一次电压阶跃，到时自动回 IDLE；`motor spin` 输出旋转电压矢量，直到 `motor stop` 或保护跳闸；`motor start` 不写 CCR，保持 CALIB 时预置的 0（三相下管全开，零电压），直到 `motor stop`。原来 RUN 固定输出的 50 / 25 / 75 % 测试占空比已删除：接上电机时它会产生约 1.2 A 的直流。
 
 保护（ADC 中断里每拍判断，FAULT 以外的所有状态）：offset 生效后任一相 |i| > 1.8 A 当拍跳闸；VBUS > 17 V 连续 20 拍（1 ms）跳闸；VBUS < 11.5 V 连续 20 拍跳闸**只在 MOE 打开时（CHARGE、RUN）**判断：MOE 关着时没有输出可保护，`motor offset` 在 11 V 也要能测。过压在 IDLE 也判，因为电机滑行时会经体二极管给母线充电。跳闸那一拍清 MOE、不写 CCR、记录故障位和当拍采样、触发一次抓取（`scopeCaptureTriggerNow()`）。FAULT 只能人工清除：`motor clear` 或按 SW1（PC10，高有效，主循环 20 ms 消抖）。清除请求由中断按当拍的瞬时值判断，仍越限就拒绝并打印原因；清除后回到 IDLE，不自动重新启动。阈值见 `motorprotect.h`，欠压阈值的来历见 [hardware.md](../Shared/Docum/hardware.md) 第 5 节。
@@ -164,7 +172,7 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 | 任务 | 新任务放在 `User/app/<name>/<name>task.*`，提供 `xxxTaskInit()`（成功返回 1）和 `xxxTaskRun()`，加入 `main.c` 的 `gMainTasks[]`；`TASKMANAGER_MAX_TASKS` 为 8 |
 | console 命令 | 由所属模块注册，不改 `console.c`；处理函数在 background 任务里同步执行，不能耗时 |
 | 日志 | 只在主循环上下文调用；log core 与芯片无关，不随工程改，只改 `portlog.*` |
-| 中断优先级 | 4 位抢占优先级（复位默认分组）。RTT 写入时用 BASEPRI 屏蔽优先级 ≥ 2 的中断（`SEGGER_RTT_MAX_INTERRUPT_PRIORITY` = 0x20），所以电流环 ADC 中断必须设为 0 或 1；SysTick 为 15 |
+| 中断优先级 | 4 位抢占优先级（复位默认分组）。RTT 写入时用 BASEPRI 屏蔽优先级 ≥ 2 的中断（`SEGGER_RTT_MAX_INTERRUPT_PRIORITY` = 0x20），所以电流环 ADC 中断必须设为 0 或 1；I2C1 为 3，被屏蔽时总线只是停下来等；SysTick 为 15 |
 
 ## 7. 待办
 
