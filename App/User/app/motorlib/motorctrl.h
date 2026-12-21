@@ -36,6 +36,22 @@
 #define MOTORCTRL_ERR_FREQUENCY       (-17)     /* Zero or outside the sampled frequency range */
 #define MOTORCTRL_ERR_ADC_STOP        (-18)     /* ADC stop bit did not clear in time */
 #define MOTORCTRL_ERR_VOLTAGE         (-19)     /* Above MOTORCTRL_HOLD_UD_MAX_MV, not positive, or a step that does not rise */
+#define MOTORCTRL_ERR_ENCODER         (-23)     /* AS5600 offline or stale */
+#define MOTORCTRL_ERR_ALIGN_TIMEOUT   (-24)     /* No stable window before the deadline */
+#define MOTORCTRL_ERR_ALIGN_PREP      (-25)     /* Startup timed out before alignment */
+
+/* M1 with AS5600 DIR low. Electrical zero is stored in RAM, in radians. */
+#define MOTORCTRL_POLE_PAIRS          7L
+#define MOTORCTRL_ENCODER_DIR         (-1L)
+#define MOTORCTRL_ALIGN_UD_MV         2000L
+#define MOTORCTRL_ALIGN_PRE_MS        300U      /* Electrical +90 degrees */
+#define MOTORCTRL_ALIGN_SETTLE_MS     200U      /* Minimum at zero before collecting */
+#define MOTORCTRL_ALIGN_TIMEOUT_MS    1000U     /* Separate budgets for startup and both holds combined */
+#define MOTORCTRL_ALIGN_WINDOW        20U       /* Distinct consecutive RAW ANGLE samples */
+#define MOTORCTRL_ALIGN_SPAN          2L        /* Max minus min in mechanical counts */
+#define MOTORCTRL_ALIGN_MAX_AGE_US    5000U     /* Five nominal AS5600 read periods */
+#define MOTORCTRL_MS_PER_S            1000U
+#define MOTORCTRL_MDEG_PER_TURN       360000.0f
 
 #define MOTORCTRL_CHARGE_TICKS        200U      /* 10 ms with all low sides on */
 /* d-axis voltage in the open-loop frame: SPIN at 0 Hz, the default for HOLD. */
@@ -82,7 +98,8 @@ typedef enum {
     eMOTORCTRL_REQUEST_SPIN,
     eMOTORCTRL_REQUEST_VOLTAGE_STEP,
     eMOTORCTRL_REQUEST_STOP,
-    eMOTORCTRL_REQUEST_CLEAR
+    eMOTORCTRL_REQUEST_CLEAR,
+    eMOTORCTRL_REQUEST_ALIGN
 } eMotorCtrlRequest;
 
 /* One PWM period. */
@@ -113,6 +130,7 @@ stMotorCtrlSample motorCtrlGetSample(void);
 int8_t motorCtrlStartSampling(void);
 int8_t motorCtrlStopSampling(void);
 int8_t motorCtrlRequestStart(bool runAfterCalib);
+int8_t motorCtrlRequestAlign(void);
 int8_t motorCtrlRequestHold(float thetaRad, int32_t udMilliVolt);
 int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt);
 int8_t motorCtrlRequestSpin(int32_t targetMilliHz, int32_t milliVoltPerHz);  /* Signed electrical frequency */

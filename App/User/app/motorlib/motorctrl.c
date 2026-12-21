@@ -10,7 +10,8 @@
 *               are written before the request, in the same masked section.
 *             - JEOS reports back through sequence counters; only the main loop
 *               advances the matching "seen" copies.
-*             - The main loop publishes a new offset with IRQs masked.
+*             - The main loop publishes ADC offsets with IRQs masked.
+*             - JEOS owns the electrical zero and the ALIGN window.
 * @author   : Stellan
 * @date     : 2026-12-16
 * @version  :
@@ -21,6 +22,7 @@
 #include <stdbool.h>
 #include "stm32g4xx.h"
 
+#include "as5600.h"
 #include "bsppwm.h"
 #include "bsptick.h"
 #include "log.h"
@@ -42,7 +44,7 @@ static volatile float gMotorCtrlHoldUdRequest;  /* Main writes before posting HO
 static float gMotorCtrlHoldUd;                  /* JEOS only: copied with HOLD, or the first STEP voltage */
 static volatile float gMotorCtrlStepUdRequest;  /* Main writes before posting VOLTAGE_STEP */
 static float gMotorCtrlStepUd;                  /* JEOS only: second STEP voltage */
-static uint32_t gMotorCtrlHoldTicks;            /* JEOS only: completed HOLD or STEP duty writes */
+static uint32_t gMotorCtrlHoldTicks;            /* JEOS only: completed HOLD, STEP or ALIGN writes */
 static uint32_t gMotorCtrlChargeTicks;          /* JEOS only */
 
 /* With Fs beats/s, one turn is Fs^2 counts. A step of Fs counts/beat
@@ -55,6 +57,22 @@ static float gMotorCtrlSpinSlope;                  /* JEOS snapshot, V per count
 static int32_t gMotorCtrlSpinTargetStep;           /* JEOS snapshot, counts/beat */
 static int32_t gMotorCtrlSpinStep;                 /* JEOS ramp, counts/beat */
 static int32_t gMotorCtrlSpinPhase;                /* JEOS phase, counts */
+
+/* ALIGN scratch belongs to JEOS. A new window starts after the zero-angle wait. */
+_Static_assert((BSPPWM_PERIOD_HZ % MOTORCTRL_MS_PER_S) == 0U, "ALIGN needs integer beats per ms");
+_Static_assert((MOTORCTRL_ALIGN_UD_MV > 0L) && (MOTORCTRL_ALIGN_UD_MV <= MOTORCTRL_HOLD_UD_MAX_MV),
+               "ALIGN voltage outside the HOLD range");
+static uint16_t gMotorCtrlAlignRaw[MOTORCTRL_ALIGN_WINDOW];
+static uint32_t gMotorCtrlAlignNext;
+static uint32_t gMotorCtrlAlignCount;
+static uint32_t gMotorCtrlAlignPrepMs;           /* JEOS acceptance, before CALIB */
+static uint32_t gMotorCtrlAlignSince;            /* DWT at the start of collection */
+static uint32_t gMotorCtrlAlignLast;             /* Last AS5600 sequence consumed */
+static volatile float gMotorCtrlElecOffset;      /* Last successful alignment, rad in [0, 2*pi) */
+static volatile bool gMotorCtrlAlignValid;
+static volatile int8_t gMotorCtrlAlignResult;
+static volatile uint32_t gMotorCtrlAlignSeq;
+static uint32_t gMotorCtrlSeenAlignSeq;          /* Main only */
 
 /* Replies: JEOS fills the result, then increments its sequence. */
 static volatile stMotorCtrlFault gMotorCtrlLastFault;
@@ -137,7 +155,7 @@ static void motorCtrlTrip(uint32_t mask, const stMotorCtrlSample *sample) {
 * @param  : theta Electrical angle in rad.
 * @param  : ud Voltage in V along that angle.
 * @return : True after writing all three duties, false after a calculation trip.
-* @note   : JEOS only. Both modes use the measured bus voltage.
+* @note   : JEOS only. All modes use the measured bus voltage.
 **/
 static bool motorCtrlApplyVector(stMotorCtrlSample *sample, float theta, float ud) {
     stFocMathAlphaBeta lVoltage;
@@ -152,6 +170,123 @@ static bool motorCtrlApplyVector(stMotorCtrlSample *sample, float theta, float u
     sample->theta = theta;
     sample->ud = ud;
     return true;
+}
+
+/**
+* @brief  : Get a recent AS5600 sample without starting a bus transaction.
+* @param  : angle Destination for the latest completed read.
+* @return : False while offline or if updates have stalled.
+* @note   : Main loop or JEOS. The DWT subtraction also works across a wrap.
+**/
+static bool motorCtrlAlignRead(stAs5600Sample *angle) {
+    return (as5600GetSample(angle) == AS5600_OK) &&
+           (bspTickCyclesToUs(bspTickGetCycles() - angle->cycles) < MOTORCTRL_ALIGN_MAX_AGE_US);
+}
+
+/**
+* @brief  : Slide the window by one new read and publish only a settled electrical zero.
+* @param  : raw Latest 12-bit mechanical angle.
+* @return : True if the last full window passed the span limit.
+* @note   : JEOS only. Unwrap around the newest sample before both range and mean.
+*           A rejected window keeps its newest samples for the next attempt.
+**/
+static bool motorCtrlAlignPush(uint16_t raw) {
+    const int32_t lTurn = (int32_t)(AS5600_COUNTS_PER_REV * MOTORCTRL_ALIGN_WINDOW);
+    int32_t lMin = 0;
+    int32_t lMax = 0;
+    int32_t lSum = 0;
+    int32_t lPhase;
+
+    gMotorCtrlAlignRaw[gMotorCtrlAlignNext] = raw;
+    gMotorCtrlAlignNext = (gMotorCtrlAlignNext + 1U) % MOTORCTRL_ALIGN_WINDOW;
+    if (gMotorCtrlAlignCount < MOTORCTRL_ALIGN_WINDOW) {
+        gMotorCtrlAlignCount++;
+    }
+    if (gMotorCtrlAlignCount < MOTORCTRL_ALIGN_WINDOW) {
+        return false;
+    }
+    for (uint32_t lIndex = 0U; lIndex < MOTORCTRL_ALIGN_WINDOW; lIndex++) {
+        int32_t lDelta = (int32_t)(((uint32_t)gMotorCtrlAlignRaw[lIndex] - (uint32_t)raw) & AS5600_ANGLE_MASK);
+
+        if (lDelta >= (int32_t)(AS5600_COUNTS_PER_REV / 2U)) {
+            lDelta -= (int32_t)AS5600_COUNTS_PER_REV;
+        }
+        if (lDelta < lMin) {
+            lMin = lDelta;
+        }
+        if (lDelta > lMax) {
+            lMax = lDelta;
+        }
+        if ((lMax - lMin) > MOTORCTRL_ALIGN_SPAN) {
+            return false;
+        }
+        lSum += (int32_t)raw + lDelta;
+    }
+
+    /* Keep fractions of a count: one turn in sum units is 4096 * window.
+       Feedback convention: wrap(direction * polePairs * thetaM - elecOffset). */
+    lPhase = (MOTORCTRL_ENCODER_DIR * MOTORCTRL_POLE_PAIRS * lSum) % lTurn;
+    if (lPhase < 0) {
+        lPhase += lTurn;
+    }
+    gMotorCtrlElecOffset = (float)lPhase * (MOTORCTRL_TWO_PI / (float)lTurn);
+    gMotorCtrlAlignValid = true;
+    return true;
+}
+
+/**
+* @brief  : Turn off the output and queue the alignment result for the main loop.
+* @param  : result MOTORCTRL_OK or the reason for aborting.
+* @return : None
+* @note   : JEOS only. Failed attempts leave the last successful zero unchanged.
+**/
+static void motorCtrlFinishAlign(int8_t result) {
+    motorCtrlEnter(eMOTORCTRL_IDLE);
+    gMotorCtrlAlignResult = result;
+    gMotorCtrlAlignSeq++;
+}
+
+/**
+* @brief  : Pre-align at +90 electrical degrees, then hold zero until settled.
+* @param  : sample This JEOS beat, including measured VBUS.
+* @return : None
+* @note   : JEOS only. Count the PWM writes across both phases. Gate the window by
+*           read time as well as sequence so an in-flight old read cannot enter it.
+**/
+static void motorCtrlAlign(stMotorCtrlSample *sample) {
+    const uint32_t lTicksPerMs = BSPPWM_PERIOD_HZ / MOTORCTRL_MS_PER_S;
+    const uint32_t lPreTicks = MOTORCTRL_ALIGN_PRE_MS * lTicksPerMs;
+    const uint32_t lWaitTicks = lPreTicks + MOTORCTRL_ALIGN_SETTLE_MS * lTicksPerMs;
+    const float lTheta = (gMotorCtrlHoldTicks < lPreTicks) ? (MOTORCTRL_TWO_PI * 0.25f) : 0.0f;
+    const float lUd = (float)MOTORCTRL_ALIGN_UD_MV / (float)MOTORCTRL_MV_PER_V;
+    stAs5600Sample lAngle;
+
+    if (gMotorCtrlHoldTicks >= MOTORCTRL_ALIGN_TIMEOUT_MS * lTicksPerMs) {
+        motorCtrlFinishAlign(MOTORCTRL_ERR_ALIGN_TIMEOUT);
+        return;
+    }
+    if (!motorCtrlAlignRead(&lAngle)) {
+        motorCtrlFinishAlign(MOTORCTRL_ERR_ENCODER);
+        return;
+    }
+    if (gMotorCtrlHoldTicks == lWaitTicks) {
+        gMotorCtrlAlignSince = bspTickGetCycles();
+        gMotorCtrlAlignLast = lAngle.sequence;
+        gMotorCtrlAlignCount = 0U;
+        gMotorCtrlAlignNext = 0U;
+    } else if ((gMotorCtrlHoldTicks > lWaitTicks) && (lAngle.sequence != gMotorCtrlAlignLast)) {
+        if ((lAngle.sequence - gMotorCtrlAlignLast) != 1U) {
+            gMotorCtrlAlignCount = 0U;
+        }
+        gMotorCtrlAlignLast = lAngle.sequence;
+        if (((lAngle.cycles - gMotorCtrlAlignSince) <= (uint32_t)INT32_MAX) && motorCtrlAlignPush(lAngle.raw)) {
+            motorCtrlFinishAlign(MOTORCTRL_OK);
+            return;
+        }
+    }
+    if (motorCtrlApplyVector(sample, lTheta, lUd)) {
+        gMotorCtrlHoldTicks++;
+    }
 }
 
 /**
@@ -268,13 +403,31 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
         return;
     }
 
+    /* A low bus can otherwise leave ALIGN armed indefinitely. Bound preparation
+       separately so calibration and bootstrap time do not shorten the two holds. */
+    if ((gMotorCtrlStartup == eMOTORCTRL_REQUEST_ALIGN) &&
+        ((gMotorCtrlState == eMOTORCTRL_CALIB) || (gMotorCtrlState == eMOTORCTRL_CHARGE))) {
+        stAs5600Sample lAngle;
+
+        if ((uint32_t)(bspTickGetMs() - gMotorCtrlAlignPrepMs) >= MOTORCTRL_ALIGN_TIMEOUT_MS) {
+            motorCtrlFinishAlign(MOTORCTRL_ERR_ALIGN_PREP);
+            return;
+        }
+        if (!motorCtrlAlignRead(&lAngle)) {
+            motorCtrlFinishAlign(MOTORCTRL_ERR_ENCODER);
+            return;
+        }
+    }
+
     switch (gMotorCtrlState) {
     case eMOTORCTRL_IDLE:
         if ((lRequest == eMOTORCTRL_REQUEST_START) || (lRequest == eMOTORCTRL_REQUEST_HOLD) ||
             (lRequest == eMOTORCTRL_REQUEST_SPIN) || (lRequest == eMOTORCTRL_REQUEST_VOLTAGE_STEP) ||
-            (lRequest == eMOTORCTRL_REQUEST_OFFSET)) {
+            (lRequest == eMOTORCTRL_REQUEST_ALIGN) || (lRequest == eMOTORCTRL_REQUEST_OFFSET)) {
             gMotorCtrlStartup = lRequest;
-            if (lRequest == eMOTORCTRL_REQUEST_SPIN) {
+            if (lRequest == eMOTORCTRL_REQUEST_ALIGN) {
+                gMotorCtrlAlignPrepMs = bspTickGetMs();
+            } else if (lRequest == eMOTORCTRL_REQUEST_SPIN) {
                 gMotorCtrlSpinTargetStep = gMotorCtrlSpinStepRequest;
                 gMotorCtrlSpinSlope = gMotorCtrlSpinSlopeRequest;
             } else if ((lRequest == eMOTORCTRL_REQUEST_HOLD) || (lRequest == eMOTORCTRL_REQUEST_VOLTAGE_STEP)) {
@@ -305,6 +458,8 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
            (all low sides on, zero voltage) until STOP. */
         if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_HOLD) {
             motorCtrlHold(sample);
+        } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_ALIGN) {
+            motorCtrlAlign(sample);
         } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_VOLTAGE_STEP) {
             motorCtrlVoltageStep(sample);
         } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_SPIN) {
@@ -514,6 +669,21 @@ int8_t motorCtrlRequestStart(bool runAfterCalib) {
 }
 
 /**
+* @brief  : Request manual alignment with a live encoder, starting from IDLE.
+* @param  : None
+* @return : MOTORCTRL_ERR_ENCODER or the startup request result.
+* @note   : Main loop only. JEOS rechecks the sensor before enabling the bridge.
+**/
+int8_t motorCtrlRequestAlign(void) {
+    stAs5600Sample lAngle;
+
+    if (!motorCtrlAlignRead(&lAngle)) {
+        return MOTORCTRL_ERR_ENCODER;
+    }
+    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_ALIGN, 0.0f, 0.0f, 0.0f, 0, 0.0f);
+}
+
+/**
 * @brief  : Post a hold request: CALIB, CHARGE, then the hold vector for the hold time.
 * @param  : thetaRad Electrical angle of the voltage vector in rad.
 * @param  : udMilliVolt Voltage in mV, 1 to MOTORCTRL_HOLD_UD_MAX_MV.
@@ -676,6 +846,23 @@ void motorCtrlPrintAdcStats(void) {
 }
 
 /**
+* @brief  : Show the last successful electrical zero, independent of the ADC offsets.
+* @param  : offset Electrical offset in radians.
+* @param  : valid True after at least one successful alignment since boot.
+* @return : None
+* @note   : Main loop only, after snapshotting both fields with JEOS masked.
+**/
+static void motorCtrlLogAlignment(float offset, bool valid) {
+    if (valid) {
+        LOG_I(gMotorCtrlTag, "align valid: electrical zero=%lu mdeg, dir=%ld, pole pairs=%ld",
+              (unsigned long)(offset * (MOTORCTRL_MDEG_PER_TURN / MOTORCTRL_TWO_PI) + 0.5f),
+              MOTORCTRL_ENCODER_DIR, MOTORCTRL_POLE_PAIRS);
+    } else {
+        LOG_I(gMotorCtrlTag, "align: no electrical zero");
+    }
+}
+
+/**
 * @brief  : Print live state and the last trip even after a successful clear.
 * @param  : None
 * @return : None
@@ -686,10 +873,14 @@ void motorCtrlPrintState(void) {
     const uint32_t lPrimask = __get_PRIMASK();
     stMotorCtrlFault lFault;
     eMotorCtrlState lState;
+    float lElecOffset;
+    bool lAlignValid;
 
     __disable_irq();
     lState = gMotorCtrlState;
     lFault = gMotorCtrlLastFault;
+    lElecOffset = gMotorCtrlElecOffset;
+    lAlignValid = gMotorCtrlAlignValid;
     __set_PRIMASK(lPrimask);
 
     if ((uint32_t)lState >= (sizeof(lNames) / sizeof(lNames[0]))) {
@@ -698,6 +889,7 @@ void motorCtrlPrintState(void) {
         LOG_I(gMotorCtrlTag, "state=%s fault=0x%02lX", lNames[lState],
               (unsigned long)((lState == eMOTORCTRL_FAULT) ? lFault.mask : 0U));
     }
+    motorCtrlLogAlignment(lElecOffset, lAlignValid);
     if (lFault.mask == 0U) {
         return;
     }
@@ -757,14 +949,32 @@ static void motorCtrlReportEvents(void) {
     uint32_t lBlocked;
     uint32_t lTripSeq;
     uint32_t lHoldCaptureMisses;
+    uint32_t lAlignSeq;
+    int8_t lAlignResult;
+    float lElecOffset;
 
     __disable_irq();
     lClearSeq = gMotorCtrlClearSeq;
     lBlocked = gMotorCtrlClearBlocked;
     lTripSeq = gMotorCtrlTripSeq;
     lHoldCaptureMisses = gMotorCtrlHoldCaptureMisses;
+    lAlignSeq = gMotorCtrlAlignSeq;
+    lAlignResult = gMotorCtrlAlignResult;
+    lElecOffset = gMotorCtrlElecOffset;
     __set_PRIMASK(lPrimask);
 
+    if (lAlignSeq != gMotorCtrlSeenAlignSeq) {
+        gMotorCtrlSeenAlignSeq = lAlignSeq;
+        if (lAlignResult == MOTORCTRL_OK) {
+            motorCtrlLogAlignment(lElecOffset, true);
+        } else if (lAlignResult == MOTORCTRL_ERR_ALIGN_PREP) {
+            LOG_W(gMotorCtrlTag, "align startup timed out after %u ms, zero unchanged", MOTORCTRL_ALIGN_TIMEOUT_MS);
+        } else if (lAlignResult == MOTORCTRL_ERR_ALIGN_TIMEOUT) {
+            LOG_W(gMotorCtrlTag, "align timed out after %u ms, zero unchanged", MOTORCTRL_ALIGN_TIMEOUT_MS);
+        } else {
+            LOG_W(gMotorCtrlTag, "align aborted: AS5600 offline or stale, zero unchanged");
+        }
+    }
     if (lClearSeq != gMotorCtrlSeenClearSeq) {
         gMotorCtrlSeenClearSeq = lClearSeq;
         motorCtrlLogClear(lBlocked);

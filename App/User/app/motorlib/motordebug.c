@@ -72,6 +72,9 @@ static int8_t motorDebugError(const char *command, int8_t result) {
     case MOTORCTRL_ERR_STATE:
         lReason = "requires IDLE with no pending request";
         break;
+    case MOTORCTRL_ERR_ENCODER:
+        lReason = "AS5600 offline or stale";
+        break;
     case MOTORCTRL_ERR_FREQUENCY:
         lReason = "expected nonzero electrical Hz below half the sampling rate in magnitude";
         break;
@@ -238,6 +241,16 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
         }
         return motorDebugShowResult(arguments, lResult);
     }
+    if (strcmp(arguments, "align") == 0) {
+        const int8_t lResult = motorCtrlRequestAlign();
+
+        if (lResult != MOTORCTRL_OK) {
+            return motorDebugError(arguments, lResult);
+        }
+        LOG_I(gMotorDebugTag, "align requested: ud %ld mV, 90 deg for %u ms, then 0 deg for at least %u ms",
+              MOTORCTRL_ALIGN_UD_MV, MOTORCTRL_ALIGN_PRE_MS, MOTORCTRL_ALIGN_SETTLE_MS);
+        return CONSOLE_STATUS_OK;
+    }
     if (strncmp(arguments, "hold", strlen("hold")) == 0) {
         long lDeg;
         long lMilliVolt;
@@ -314,7 +327,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "[start | hold [deg [mV]] | step <mV1> <mV2> | spin <Hz> [mV/Hz] | stop | clear | adc on | adc off | offset | cap]", motorDebugConsoleMotor
+    "motor", "[start|align|hold [deg [mV]]|step mV1 mV2|spin Hz [mV/Hz]|stop|clear|adc on/off|offset|cap]", motorDebugConsoleMotor
 };
 #endif
 
