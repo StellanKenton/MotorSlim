@@ -32,6 +32,9 @@ extern "C" {
 
 /* Repetitions per bench case; the minimum is reported to filter out interrupts */
 #define FOCDEBUG_BENCH_RUNS             100U
+/* "foc cordic": angles from -2 pi to 2 pi, error printed in 1e-9 */
+#define FOCDEBUG_CORDIC_POINTS          4096U
+#define FOCDEBUG_NANO                   1.0e9f
 #define FOCDEBUG_HZ_PER_MHZ             1000000U
 #define FOCDEBUG_US_FRAC_SCALE          100U    /* Report us with two decimals */
 

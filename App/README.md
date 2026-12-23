@@ -37,7 +37,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | `User/app/system/` | `systemtask.*` 系统状态；`sysdebug.*` 系统 console 命令 |
 | `User/app/background/` | `backgroundtask.*` 最低优先级杂务：轮询 console |
 | `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`motorctrl.*` 注册 ADC JEOS 回调：保存最新的四路原始采样，offset 生效后换算三相电流（A），每拍跑保护判断和状态机（IDLE / CALIB / CHARGE / RUN / FAULT），RUN 时 `motor hold`、`motor step` 和 `motor spin` 分别输出静止、阶跃和旋转电压矢量（逆 Park + SVPWM），`motor align` 用 AS5600 标定电角度零点（存在 RAM，断电丢失），`motor start` 保持零占空比，并提供主循环的请求接口；中断里用到的几块各自成文件：`motorprotect.*` 过流 / 欠压 / 过压阈值和消抖，`motorstats.*` 四路 1024 点均值和标准差（offset 来源），`motorscope.*` scope 连续流和抓取，`motortiming.*` 中断耗时统计；`motordebug.*` 提供 `motor` 命令，向状态机提交请求并显示状态。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比、scope 测试）；`FOCDEBUG_FAST_LOOP_ENABLE` = 1 时，TIM6 20 kHz 快速中断里跑 50 Hz 开环电压矢量和一相 RL 模型（2.55 Ω、0.9 mH），产生 scope 连续流、抓取数据和 Ozone 观察变量 `gFocDebugScope`；默认 0，不启动 TIM6、不配置 scope |
-| `User/bsp/` | 板级：`bspccm.*` 把中断代码复制到 CCM SRAM（`main()` 第一行调用），`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数，`bspfasttick.*` TIM6 快速周期中断（默认 20 kHz，优先级 1，回调里不能调 RTT；现在只有 focdebug 在开关为 1 时使用），`bsppwm.*` TIM1 三相互补 PWM（启动时输出关闭），`bspi2c.*` I2C1 主机（PA15 / PB9，400 kHz，中断优先级 3，带超时和总线恢复），`bspbutton.*` SW1 按键输入（PC10，高有效，板上下拉和 RC 消抖，软件消抖在主循环） |
+| `User/bsp/` | 板级：`bspccm.*` 把中断代码复制到 CCM SRAM（`main()` 第一行调用），`bspclock.*` 电源与时钟树，`bspcordic.*` 用 CORDIC 一次算出 sin 和 cos（只给电流环中断用，console 和 SIL 仍用 `sinf` / `cosf`），`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数，`bspfasttick.*` TIM6 快速周期中断（默认 20 kHz，优先级 1，回调里不能调 RTT；现在只有 focdebug 在开关为 1 时使用），`bsppwm.*` TIM1 三相互补 PWM（启动时输出关闭），`bspi2c.*` I2C1 主机（PA15 / PB9，400 kHz，中断优先级 3，带超时和总线恢复），`bspbutton.*` SW1 按键输入（PC10，高有效，板上下拉和 RC 消抖，软件消抖在主循环） |
 | `User/module/as5600/` | AS5600 磁编码器驱动：滤波配置、带时间戳的非阻塞读角度、掉线重连，见 [as5600.md](User/module/as5600/as5600.md) |
 | `User/module/log/` | 日志 core + RTT port，见 [log.md](User/module/log/log.md) |
 | `User/module/console/` | 调试命令行 core + RTT port，见 [console.md](User/module/console/console.md) |
@@ -106,6 +106,7 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 | 命令 | 作用 |
 |---|---|
 | `foc bench` | DWT 测 `sinf + cosf`、`focMathInvPark + focMathSvpwm` 的耗时，各跑 100 次（θ 扫一圈），打印最小值和平均值 |
+| `foc cordic` | 在 −2π 到 2π 取 4097 个角度，打印 CORDIC 和 `sinf` / `cosf` 的最大误差和耗时。CORDIC 归 20 kHz 中断专用，ADC 在运行时会拒绝，先 `motor adc off` |
 | `foc vec` | 9 组固定 (θ, ud, uq, Vdc) 经 `invPark + svpwm`，输入和占空比按 float 原始位（hex）打印；foclearn 的 `sim/check_board.py` 用它和 Python 版对比 |
 | `foc scope [on\|off]` | 开关 1 kHz 连续流（默认开）。快速中断每 50 µs 算一次 uq = 6 V、Vdc = 12 V、50 Hz 电频率的电压矢量和 RL 模型，每 20 拍取平均（θ 取最新值）作为 scope 通道 `u,i,theta,da,db,dc` 发出；不带参数时打印快速中断平均 / 最长耗时、丢帧数、队列溢出数、链路空闲字节 |
 | `foc step` | 布置一次 20 kHz 抓取（1024 点 × 6 通道，触发前 20%），触发时把 RL 模型的电压在 0 V 和 1 V 之间切换一次；抓满后由 comm 任务上传，上位机得到 τ = L/R ≈ 0.353 ms 的电流阶跃 |

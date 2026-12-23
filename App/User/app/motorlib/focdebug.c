@@ -16,6 +16,8 @@
 
 #include "stm32g4xx.h"
 
+#include "bspadc.h"
+#include "bspcordic.h"
 #include "bspfasttick.h"
 #include "bsptick.h"
 #include "console.h"
@@ -197,6 +199,59 @@ static int8_t focDebugBench(void) {
     focDebugBenchPrint("sinf+cosf", lMin, lAvg, lOverhead);
     lMin = focDebugBenchRun(focDebugBenchInvParkSvpwm, &lAvg);
     focDebugBenchPrint("invPark+svpwm", lMin, lAvg, lOverhead);
+    return CONSOLE_STATUS_OK;
+}
+
+/**
+* @brief  : Bench case: sine and cosine from the CORDIC.
+* @param  : theta Angle (rad).
+* @return : Elapsed cycles.
+**/
+static uint32_t focDebugBenchCordic(float theta) {
+    uint32_t lStart;
+    uint32_t lEnd;
+    float lSin;
+    float lCos;
+
+    lStart = bspTickGetCycles();
+    bspCordicSinCos(theta, &lSin, &lCos);
+    lEnd = bspTickGetCycles();
+    gFocDebugBenchSink = lSin + lCos;
+    return (uint32_t)(lEnd - lStart);
+}
+
+/**
+* @brief  : "foc cordic": largest difference from sinf / cosf over two turns, and the time.
+* @param  : None
+* @return : CONSOLE_STATUS_OK, or CONSOLE_STATUS_ERROR while the ADC is running.
+* @note   : The control interrupt owns the CORDIC, so this needs "motor adc off".
+**/
+static int8_t focDebugCordic(void) {
+    float lMaxSin = 0.0f;
+    float lMaxCos = 0.0f;
+    uint32_t lIndex;
+    uint32_t lOverhead;
+    uint32_t lMin;
+    uint32_t lAvg;
+
+    if (bspAdcIsRunning() != 0U) {
+        LOG_E(gFocDebugTag, "cordic is in use by the control interrupt, stop it with motor adc off");
+        return CONSOLE_STATUS_ERROR;
+    }
+    for (lIndex = 0U; lIndex <= FOCDEBUG_CORDIC_POINTS; lIndex++) {
+        const float lTheta = ((float)lIndex * (2.0f / (float)FOCDEBUG_CORDIC_POINTS) - 1.0f) * FOCDEBUG_TWO_PI;
+        float lSin;
+        float lCos;
+
+        bspCordicSinCos(lTheta, &lSin, &lCos);
+        lMaxSin = fmaxf(lMaxSin, fabsf(lSin - sinf(lTheta)));
+        lMaxCos = fmaxf(lMaxCos, fabsf(lCos - cosf(lTheta)));
+    }
+    LOG_I(gFocDebugTag, "cordic: %lu angles in -2pi..2pi, max error sin %lu cos %lu x1e-9",
+          (uint32_t)FOCDEBUG_CORDIC_POINTS + 1U, (uint32_t)(lMaxSin * FOCDEBUG_NANO), (uint32_t)(lMaxCos * FOCDEBUG_NANO));
+    lOverhead = focDebugBenchRun(focDebugBenchEmpty, &lAvg);
+    lMin = focDebugBenchRun(focDebugBenchCordic, &lAvg);
+    focDebugBenchPrint("cordic sin+cos", lMin, lAvg, lOverhead);
     return CONSOLE_STATUS_OK;
 }
 
@@ -393,13 +448,16 @@ static int8_t focDebugCapStatus(void) {
 }
 
 /**
-* @brief  : "foc bench | vec | scope [on|off] | flood on|off | step | cap".
+* @brief  : "foc bench | cordic | vec | scope [on|off] | flood on|off | step | cap".
 * @param  : arguments Sub-command.
 * @return : Sub-command status, CONSOLE_STATUS_INVALID_ARGUMENT for anything else.
 **/
 static int8_t focDebugConsoleFoc(const char *arguments) {
     if (strcmp(arguments, "bench") == 0) {
         return focDebugBench();
+    }
+    if (strcmp(arguments, "cordic") == 0) {
+        return focDebugCordic();
     }
     if (strcmp(arguments, "vec") == 0) {
         return focDebugVec();
@@ -442,7 +500,7 @@ static int8_t focDebugConsoleFoc(const char *arguments) {
 }
 
 static const stConsoleCommand gFocDebugConsoleCommand = {
-    "foc", "FOC debug: bench | vec | scope [on|off] | flood on|off | step | cap", focDebugConsoleFoc
+    "foc", "FOC debug: bench | cordic | vec | scope [on|off] | flood on|off | step | cap", focDebugConsoleFoc
 };
 
 /**

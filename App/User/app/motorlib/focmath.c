@@ -111,17 +111,25 @@ int8_t focMathPark(float alpha, float beta, float theta, stFocMathDq *out) {
 * @note   : Task or ISR context.
 **/
 int8_t focMathInvPark(float d, float q, float theta, stFocMathAlphaBeta *out) {
-    float lCos;
-    float lSin;
+    return focMathInvParkSinCos(d, q, sinf(theta), cosf(theta), out);
+}
 
+/**
+* @brief  : Inverse Park transform with a known sine and cosine.
+* @param  : d      d-axis component.
+* @param  : q      q-axis component.
+* @param  : sine   sin of the electrical angle.
+* @param  : cosine cos of the electrical angle.
+* @param  : out    alpha = d * cos - q * sin, beta = d * sin + q * cos.
+* @return : FOCMATH_OK on success, FOCMATH_ERR_NULL on failure.
+* @note   : Task or ISR context. The control interrupt takes both from the CORDIC.
+**/
+int8_t focMathInvParkSinCos(float d, float q, float sine, float cosine, stFocMathAlphaBeta *out) {
     if (out == NULL) {
         return FOCMATH_ERR_NULL;
     }
-
-    lCos = cosf(theta);
-    lSin = sinf(theta);
-    out->alpha = d * lCos - q * lSin;
-    out->beta = d * lSin + q * lCos;
+    out->alpha = d * cosine - q * sine;
+    out->beta = d * sine + q * cosine;
     return FOCMATH_OK;
 }
 

@@ -23,6 +23,7 @@
 #include "stm32g4xx.h"
 
 #include "as5600.h"
+#include "bspcordic.h"
 #include "bsppwm.h"
 #include "bsptick.h"
 #include "log.h"
@@ -166,8 +167,11 @@ static void motorCtrlTrip(uint32_t mask, const stMotorCtrlSample *sample) {
 static bool motorCtrlApplyVector(stMotorCtrlSample *sample, float theta, float ud) {
     stFocMathAlphaBeta lVoltage;
     stFocMathAbc lDuty;
+    float lSin;
+    float lCos;
 
-    if ((focMathInvPark(ud, MOTORCTRL_OPEN_LOOP_UQ_V, theta, &lVoltage) != FOCMATH_OK) ||
+    bspCordicSinCos(theta, &lSin, &lCos);
+    if ((focMathInvParkSinCos(ud, MOTORCTRL_OPEN_LOOP_UQ_V, lSin, lCos, &lVoltage) != FOCMATH_OK) ||
         (focMathSvpwm(lVoltage.alpha, lVoltage.beta, sample->vbus, &lDuty) != FOCMATH_OK)) {
         motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
         return false;
@@ -633,6 +637,7 @@ void motorCtrlInit(void) {
     gMotorCtrlMaxAgeCycles = (SystemCoreClock / MOTORCTRL_US_PER_S) * MOTORCTRL_ENCODER_MAX_AGE_US;
     gMotorCtrlVoltsPerCount = lVddaV / MOTORCTRL_ADC_FULL_SCALE * MOTORCTRL_VBUS_DIVIDER;
     gMotorCtrlAmpsPerCount = lVddaV / MOTORCTRL_ADC_FULL_SCALE / (MOTORCTRL_SHUNT_OHM * MOTORCTRL_CURRENT_GAIN);
+    bspCordicInit();
     motorScopeInit();
     bspAdcSetHandler(motorCtrlAdcHandler);
 }

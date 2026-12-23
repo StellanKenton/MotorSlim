@@ -49,6 +49,7 @@ int8_t focMathClarke(float ia, float ib, stFocMathAlphaBeta *out);
 int8_t focMathInvClarke(float alpha, float beta, stFocMathAbc *out);
 int8_t focMathPark(float alpha, float beta, float theta, stFocMathDq *out);
 int8_t focMathInvPark(float d, float q, float theta, stFocMathAlphaBeta *out);
+int8_t focMathInvParkSinCos(float d, float q, float sine, float cosine, stFocMathAlphaBeta *out);
 int8_t focMathSvpwm(float alpha, float beta, float vdc, stFocMathAbc *duty);
 
 #ifdef __cplusplus
