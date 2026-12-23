@@ -27,7 +27,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | `CMakeLists.txt` | 编译列表、编译选项、`flash` / `rtt` 目标 |
 | `CMakePresets.json` | `debug`、`release` 两个预设，输出到 `build/<preset>/` |
 | `cmake/arm-none-eabi.cmake` | 交叉工具链 |
-| `stm32g431cb.ld` | 链接脚本：FLASH 128 KB，RAM 32 KB（SRAM1 + SRAM2 + CCM 别名连续区），栈 2 KB，无堆 |
+| `stm32g431cb.ld` | 链接脚本：FLASH 128 KB，RAM 22 KB（SRAM1 + SRAM2，放变量和 2 KB 栈，无堆），CCM SRAM 10 KB（前 6 KB 放电流环中断的代码，后 4 KB 放 scope 的 RTT 缓冲） |
 | `Firmware/` | 厂商代码，保持原样（见第 5 节） |
 | `User/app/` | `main.*` 启动流程、任务表和主循环；`taskmanager.*` 周期任务调度与统计（文件模板） |
 | `User/app/safety/` | `safetytask.*` 软件保护：母线电压、温度、传感器合理性 |
@@ -37,7 +37,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | `User/app/system/` | `systemtask.*` 系统状态；`sysdebug.*` 系统 console 命令 |
 | `User/app/background/` | `backgroundtask.*` 最低优先级杂务：轮询 console |
 | `User/app/motorlib/` | `focmath.*` FOC 坐标变换（等幅值 Clarke / 逆 Clarke、Park / 逆 Park）和 SVPWM（Min-Max 零序注入），float，由 foclearn `sim/focmath.py` 移植；不 include 任何芯片头文件，同一份文件也在 PC 上编成 `libfoc.so` 做 SIL。`motorctrl.*` 注册 ADC JEOS 回调：保存最新的四路原始采样，offset 生效后换算三相电流（A），每拍跑保护判断和状态机（IDLE / CALIB / CHARGE / RUN / FAULT），RUN 时 `motor hold`、`motor step` 和 `motor spin` 分别输出静止、阶跃和旋转电压矢量（逆 Park + SVPWM），`motor align` 用 AS5600 标定电角度零点（存在 RAM，断电丢失），`motor start` 保持零占空比，并提供主循环的请求接口；中断里用到的几块各自成文件：`motorprotect.*` 过流 / 欠压 / 过压阈值和消抖，`motorstats.*` 四路 1024 点均值和标准差（offset 来源），`motorscope.*` scope 连续流和抓取，`motortiming.*` 中断耗时统计；`motordebug.*` 提供 `motor` 命令，向状态机提交请求并显示状态。`focdebug.*` console 命令 `foc`（DWT 测耗时、固定向量对比、scope 测试）；`FOCDEBUG_FAST_LOOP_ENABLE` = 1 时，TIM6 20 kHz 快速中断里跑 50 Hz 开环电压矢量和一相 RL 模型（2.55 Ω、0.9 mH），产生 scope 连续流、抓取数据和 Ozone 观察变量 `gFocDebugScope`；默认 0，不启动 TIM6、不配置 scope |
-| `User/bsp/` | 板级：`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数，`bspfasttick.*` TIM6 快速周期中断（默认 20 kHz，优先级 1，回调里不能调 RTT；现在只有 focdebug 在开关为 1 时使用），`bsppwm.*` TIM1 三相互补 PWM（启动时输出关闭），`bspi2c.*` I2C1 主机（PA15 / PB9，400 kHz，中断优先级 3，带超时和总线恢复），`bspbutton.*` SW1 按键输入（PC10，高有效，板上下拉和 RC 消抖，软件消抖在主循环） |
+| `User/bsp/` | 板级：`bspccm.*` 把中断代码复制到 CCM SRAM（`main()` 第一行调用），`bspclock.*` 电源与时钟树，`bsptick.*` SysTick 1 ms 节拍和 DWT 周期计数，`bspfasttick.*` TIM6 快速周期中断（默认 20 kHz，优先级 1，回调里不能调 RTT；现在只有 focdebug 在开关为 1 时使用），`bsppwm.*` TIM1 三相互补 PWM（启动时输出关闭），`bspi2c.*` I2C1 主机（PA15 / PB9，400 kHz，中断优先级 3，带超时和总线恢复），`bspbutton.*` SW1 按键输入（PC10，高有效，板上下拉和 RC 消抖，软件消抖在主循环） |
 | `User/module/as5600/` | AS5600 磁编码器驱动：滤波配置、带时间戳的非阻塞读角度、掉线重连，见 [as5600.md](User/module/as5600/as5600.md) |
 | `User/module/log/` | 日志 core + RTT port，见 [log.md](User/module/log/log.md) |
 | `User/module/console/` | 调试命令行 core + RTT port，见 [console.md](User/module/console/console.md) |
@@ -168,6 +168,7 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 | 允许的无限循环 | 只有 `main()` 末尾的主循环 |
 | 浮点 | 允许 `float`（硬件 FPU，`-mfloat-abi=hard`），禁止 `double`；编译开 `-Wdouble-promotion` |
 | 栈 | 链接脚本 `_Min_Stack_Size` = 2 KB，RAM 不够时链接失败；单个函数用栈看 `build/<preset>/**/*.su`（`-fstack-usage`） |
+| CCM 代码 | 20 kHz 中断每拍都跑的函数和跳闸路径在 CCM SRAM 里执行，没有 flash 等待（2026-12-23 实测，`motor spin 10`、debug 固件：平均 17.6 → 13.2 µs，最长 20.2 → 15.6 µs）。名单在 `stm32g431cb.ld` 的 `.ccmtext`，`bspCcmInit()` 在 `main()` 第一行把代码从 flash 复制过去。中断里新增或改名函数时要同步名单，漏了不会报错，只会变慢：在 `.map` 里查地址是不是 `0x1000xxxx`。对齐、hold、step 等一次性流程仍在 flash |
 | 动态内存 | 禁止；不链接 nosys，链接到 malloc/sbrk 即视为违规 |
 | 文件模板 | `User/app/taskmanager.h` / `taskmanager.c` 的文件头、函数注释和文件尾 |
 | 任务 | 新任务放在 `User/app/<name>/<name>task.*`，提供 `xxxTaskInit()`（成功返回 1）和 `xxxTaskRun()`，加入 `main.c` 的 `gMainTasks[]`；`TASKMANAGER_MAX_TASKS` 为 8 |

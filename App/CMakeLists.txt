@@ -92,6 +92,7 @@ set(USER_SOURCES
     ${USER_DIR}/app/system/sysdebug.c
     ${USER_DIR}/bsp/bspadc.c
     ${USER_DIR}/bsp/bspbutton.c
+    ${USER_DIR}/bsp/bspccm.c
     ${USER_DIR}/bsp/bspclock.c
     ${USER_DIR}/bsp/bspfasttick.c
     ${USER_DIR}/bsp/bspi2c.c

@@ -1,8 +1,8 @@
 /************************************************************************************
 * @file     : main.c
 * @brief    : App entry point.
-* @details  : Boot order: SysTick on HSI -> log (RTT) -> 170 MHz clock -> SysTick
-*             re-armed -> scope (RTT channel 1) -> task init and registration ->
+* @details  : Boot order: CCM code copy -> SysTick on HSI -> log (RTT) -> 170 MHz
+*             clock -> SysTick re-armed -> scope (RTT channel 1) -> task init and registration ->
 *             main loop. The main loop is the only infinite loop. Tasks run in
 *             table order within one pass.
 * @author   : Stellan
@@ -18,6 +18,7 @@
 
 #include "alarmtask.h"
 #include "backgroundtask.h"
+#include "bspccm.h"
 #include "bspclock.h"
 #include "bsptick.h"
 #include "commtask.h"
@@ -75,6 +76,7 @@ int main(void) {
     int8_t lClockRet;
     int8_t lRet;
 
+    bspCcmInit();   /* First: some bspTick functions already run from CCM */
     /* Timeouts in bspClockInit() need the tick, so start it on the reset clock first */
     lTickRet = bspTickInit(SystemCoreClock);
     /* Nothing can report a log failure; keep running without output */
