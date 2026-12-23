@@ -69,7 +69,7 @@ extern "C" {
 /* ISR -> task queue of the stream: covers SCOPE_QUEUE_DEPTH stream periods of main-loop stall */
 #define SCOPE_QUEUE_DEPTH               64U
 
-/* Capture RAM: 6 channels x 1024 samples of int16 */
+/* Capture RAM: 6 channels x 1024 or 8 channels x 768 samples of int16 */
 #define SCOPE_CAPTURE_BUFFER_BYTES      12288U
 #define SCOPE_CAPTURE_MAX_SAMPLES       0xFFFFU
 #define SCOPE_CAPTURE_RESERVE_BYTES     2048U   /* port space kept for the stream during upload: ~60 ms at 1 kHz x 6 ch, covers J-Link read pauses */

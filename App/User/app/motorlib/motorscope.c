@@ -24,7 +24,8 @@
 static const char *const gMotorScopeTag = "motorscope";
 static const float gMotorScopeScales[MOTORSCOPE_CHANNELS] = {
     MOTORSCOPE_SCALE_A, MOTORSCOPE_SCALE_A, MOTORSCOPE_SCALE_A,
-    MOTORSCOPE_SCALE_V, MOTORSCOPE_SCALE_RAD, MOTORSCOPE_SCALE_V
+    MOTORSCOPE_SCALE_V, MOTORSCOPE_SCALE_RAD, MOTORSCOPE_SCALE_V,
+    MOTORSCOPE_SCALE_RAD, MOTORSCOPE_SCALE_RAD_S
 };
 static bool gMotorScopeReady;                               /* Main loop only */
 static volatile bool gMotorScopeCaptureRequest = false;     /* Main sets, JEOS clears */
@@ -147,7 +148,9 @@ static inline void motorScopeStream(const float *values) {
         for (lChannel = 0U; lChannel < MOTORSCOPE_CHANNELS; lChannel++) {
             lFrame[lChannel] = gMotorScopeStreamSum[lChannel] * (1.0f / MOTORSCOPE_STREAM_DECIMATION);
         }
-        lFrame[MOTORSCOPE_CH_THETA] = values[MOTORSCOPE_CH_THETA];  /* Latest: no mean across a 2*pi wrap */
+        /* Angles: latest value, no mean across a 2*pi wrap */
+        lFrame[MOTORSCOPE_CH_THETA] = values[MOTORSCOPE_CH_THETA];
+        lFrame[MOTORSCOPE_CH_THETA_E] = values[MOTORSCOPE_CH_THETA_E];
         (void)scopeQueuePush(lFrame);   /* The scope counts queue overflows. */
         lCount = 0U;
     }
@@ -172,6 +175,8 @@ void motorScopeSample(const stMotorCtrlSample *sample) {
         [MOTORSCOPE_CH_VBUS] = sample->vbus,
         [MOTORSCOPE_CH_THETA] = sample->theta,
         [MOTORSCOPE_CH_UD] = sample->ud,
+        [MOTORSCOPE_CH_THETA_E] = sample->thetaE,
+        [MOTORSCOPE_CH_OMEGA_E] = sample->omegaE,
     };
 
     if (FOCDEBUG_FAST_LOOP_ENABLE != 0U) {

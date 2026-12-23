@@ -17,6 +17,7 @@
 
 #include "as5600.h"
 #include "log.h"
+#include "motorctrl.h"
 #include "rotorspeed.h"
 #include "sensordebug.h"
 
@@ -93,6 +94,7 @@ void sensorTaskRun(void) {
         /* No new sample this period: keep the last motion */
     }
 
+    motorCtrlUpdateSpeed();
     as5600Run();
     sensorTaskReportLink();
     sensorDebugRun();

@@ -49,8 +49,12 @@
 #define MOTORCTRL_ALIGN_TIMEOUT_MS    1000U     /* Separate budgets for startup and both holds combined */
 #define MOTORCTRL_ALIGN_WINDOW        20U       /* Distinct consecutive RAW ANGLE samples */
 #define MOTORCTRL_ALIGN_SPAN          2L        /* Max minus min in mechanical counts */
-#define MOTORCTRL_ALIGN_MAX_AGE_US    5000U     /* Five nominal AS5600 read periods */
+#define MOTORCTRL_ENCODER_MAX_AGE_US  5000U     /* Five nominal AS5600 read periods */
+#define MOTORCTRL_FILTER_DELAY_S      0.000286f /* AS5600 filter only */
+#define MOTORCTRL_US_PER_S            1000000U
+#define MOTORCTRL_SECONDS_PER_MIN     60.0f
 #define MOTORCTRL_MS_PER_S            1000U
+#define MOTORCTRL_MRAD_PER_RAD        1000.0f
 #define MOTORCTRL_MDEG_PER_TURN       360000.0f
 
 #define MOTORCTRL_CHARGE_TICKS        200U      /* 10 ms with all low sides on */
@@ -63,7 +67,7 @@
    Ls tests need, stays below 1 A (normal heating) and the 1.8 A trip. */
 #define MOTORCTRL_HOLD_UD_MAX_MV      2500L
 /* STEP: 50 ms at each voltage. The rotor settles in about 20 ms and the capture keeps
-   10.2 ms before its trigger; the 41 ms after the trigger end inside the second part. */
+   10.2 ms before its trigger; the 28 ms after the trigger end inside the second part. */
 #define MOTORCTRL_STEP_TICKS          1000U
 #define MOTORCTRL_SPIN_RAMP_HZ_S      5L        /* Electrical Hz per second */
 /* SPIN V/F slope: 2*pi * 0.0035 Wb = 22 mV per electrical Hz cancels the back-EMF (2804). */
@@ -109,6 +113,9 @@ typedef struct {
     float vbus;             /* Bus voltage in V */
     float theta;            /* Command angle in rad on this beat */
     float ud;               /* Command d-axis voltage in V on this beat */
+    float thetaE;           /* Rotor electrical angle in [0, 2*pi), rad */
+    float omegaE;           /* Signed electrical speed in rad/s, zero if stale or offline */
+    bool thetaEValid;       /* Fresh encoder sample and a calibrated zero */
     bool currentValid;      /* Currents use the published offset */
 } stMotorCtrlSample;
 
@@ -124,6 +131,7 @@ extern "C" {
 
 /* Main loop only. Initialize after a successful bspAdcInit(), before sampling. */
 void motorCtrlInit(void);
+void motorCtrlUpdateSpeed(void);        /* Main loop, after each sensor task update */
 stMotorCtrlSample motorCtrlGetSample(void);
 /* Main loop only. All commands return MOTORCTRL_OK or an error code.
    JEOS owns state changes, MOE and CCR while sampling. */

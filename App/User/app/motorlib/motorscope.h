@@ -2,8 +2,8 @@
 * @file     : motorscope.h
 * @brief    : Scope stream and capture fed from the ADC JEOS handler.
 * @details  : 1 kHz stream (20-beat averages) and the always-armed 20 kHz capture
-*             of ia, ib, ic, vbus, theta, ud. Inactive while the focdebug fast loop
-*             owns the scope (FOCDEBUG_FAST_LOOP_ENABLE = 1).
+*             of ia, ib, ic, vbus, theta, ud, theta_e, omega_e. Inactive while the
+*             focdebug fast loop owns the scope (FOCDEBUG_FAST_LOOP_ENABLE = 1).
 * @author   : Stellan
 * @date     : 2026-12-18
 * @version  :
@@ -21,17 +21,20 @@
 #define MOTORSCOPE_ERR_OFF            (-15)     /* Scope not configured or arm failed */
 
 /* Channels in wire order. */
-#define MOTORSCOPE_NAMES              "ia,ib,ic,vbus,theta,ud"
-#define MOTORSCOPE_CHANNELS           6U
+#define MOTORSCOPE_NAMES              "ia,ib,ic,vbus,theta,ud,theta_e,omega_e"
+#define MOTORSCOPE_CHANNELS           8U        /* Capture: 768 samples = 38.4 ms */
 #define MOTORSCOPE_CH_IA              0U
 #define MOTORSCOPE_CH_IB              1U
 #define MOTORSCOPE_CH_IC              2U
 #define MOTORSCOPE_CH_VBUS            3U
 #define MOTORSCOPE_CH_THETA           4U
 #define MOTORSCOPE_CH_UD              5U
+#define MOTORSCOPE_CH_THETA_E         6U        /* Sensor angle, 0 while invalid */
+#define MOTORSCOPE_CH_OMEGA_E         7U
 #define MOTORSCOPE_SCALE_A            0.001f    /* A/count */
 #define MOTORSCOPE_SCALE_V            0.001f    /* V/count */
 #define MOTORSCOPE_SCALE_RAD          0.0002f   /* rad/count */
+#define MOTORSCOPE_SCALE_RAD_S        0.1f      /* rad/s per count, full scale 521 Hz electrical */
 #define MOTORSCOPE_STREAM_DECIMATION  20U       /* JEOS samples per 1 ms frame */
 #define MOTORSCOPE_CAPTURE_PRE        204U      /* 10.2 ms before the trigger */
 #define MOTORSCOPE_HZ_PER_MHZ         1000000U

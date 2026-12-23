@@ -31,6 +31,7 @@
 #include "motorstats.h"
 #include "motortiming.h"
 #include "scope.h"
+#include "sensortask.h"
 
 static const char *const gMotorCtrlTag = "motorctrl";
 
@@ -70,6 +71,9 @@ static uint32_t gMotorCtrlAlignSince;            /* DWT at the start of collecti
 static uint32_t gMotorCtrlAlignLast;             /* Last AS5600 sequence consumed */
 static volatile float gMotorCtrlElecOffset;      /* Last successful alignment, rad in [0, 2*pi) */
 static volatile bool gMotorCtrlAlignValid;
+static volatile float gMotorCtrlOmegaE;         /* Single aligned word, sensor task writes, JEOS reads */
+static float gMotorCtrlSecondsPerCycle;
+static uint32_t gMotorCtrlMaxAgeCycles;
 static volatile int8_t gMotorCtrlAlignResult;
 static volatile uint32_t gMotorCtrlAlignSeq;
 static uint32_t gMotorCtrlSeenAlignSeq;          /* Main only */
@@ -173,6 +177,64 @@ static bool motorCtrlApplyVector(stMotorCtrlSample *sample, float theta, float u
 }
 
 /**
+* @brief  : Publish signed electrical speed from the mechanical speed estimate.
+* @param  : None
+* @return : None
+* @note   : Main loop only. JEOS checks the latest completed read independently.
+**/
+void motorCtrlUpdateSpeed(void) {
+    const float lScale = (float)(MOTORCTRL_ENCODER_DIR * MOTORCTRL_POLE_PAIRS) *
+                         (MOTORCTRL_TWO_PI / MOTORCTRL_SECONDS_PER_MIN);
+    stSensorMotion lMotion;
+
+    sensorGetMotion(&lMotion);
+    gMotorCtrlOmegaE = (lMotion.valid && ((bspTickGetCycles() - lMotion.cycles) <= gMotorCtrlMaxAgeCycles))
+                      ? lMotion.rpm * lScale : 0.0f;
+}
+
+/**
+* @brief  : Estimate rotor electrical angle at JEOS entry for this PWM period.
+* @param  : sample Feedback fields to fill, independent of the open-loop command.
+* @param  : now DWT cycles at interrupt entry.
+* @return : None
+* @note   : JEOS only. The read timestamp already includes bus time in the age.
+**/
+static void motorCtrlEstimateAngle(stMotorCtrlSample *sample, uint32_t now) {
+    stAs5600Sample lAngle;
+    uint32_t lAge;
+    uint32_t lPhase;
+    float lTheta;
+
+    sample->thetaEValid = false;
+    sample->thetaE = 0.0f;
+    sample->omegaE = 0.0f;
+    if (as5600GetSample(&lAngle) != AS5600_OK) {
+        return;
+    }
+    lAge = now - lAngle.cycles;
+    if (lAge > gMotorCtrlMaxAgeCycles) {
+        return;
+    }
+    sample->omegaE = gMotorCtrlOmegaE;
+    if (!gMotorCtrlAlignValid) {
+        return;
+    }
+
+    /* Reduce the signed electrical phase modulo one encoder turn before scaling. */
+    lPhase = (uint32_t)(MOTORCTRL_ENCODER_DIR * MOTORCTRL_POLE_PAIRS * (int32_t)lAngle.raw) & AS5600_ANGLE_MASK;
+    lTheta = (float)lPhase * (MOTORCTRL_TWO_PI / (float)AS5600_COUNTS_PER_REV) - gMotorCtrlElecOffset
+             + sample->omegaE * ((float)lAge * gMotorCtrlSecondsPerCycle + MOTORCTRL_FILTER_DELAY_S);
+
+    /* Remove whole turns in constant time, including reverse rotation. */
+    lTheta -= (float)(int32_t)(lTheta / MOTORCTRL_TWO_PI) * MOTORCTRL_TWO_PI;
+    if (lTheta < 0.0f) {
+        lTheta += MOTORCTRL_TWO_PI;
+    }
+    sample->thetaE = (lTheta < MOTORCTRL_TWO_PI) ? lTheta : 0.0f;
+    sample->thetaEValid = true;
+}
+
+/**
 * @brief  : Get a recent AS5600 sample without starting a bus transaction.
 * @param  : angle Destination for the latest completed read.
 * @return : False while offline or if updates have stalled.
@@ -180,7 +242,7 @@ static bool motorCtrlApplyVector(stMotorCtrlSample *sample, float theta, float u
 **/
 static bool motorCtrlAlignRead(stAs5600Sample *angle) {
     return (as5600GetSample(angle) == AS5600_OK) &&
-           (bspTickCyclesToUs(bspTickGetCycles() - angle->cycles) < MOTORCTRL_ALIGN_MAX_AGE_US);
+           ((bspTickGetCycles() - angle->cycles) < gMotorCtrlMaxAgeCycles);
 }
 
 /**
@@ -521,6 +583,7 @@ static void motorCtrlAdcHandler(void) {
 
     lSample.theta = 0.0f;
     lSample.ud = 0.0f;
+    motorCtrlEstimateAngle(&lSample, lStart);
     motorCtrlStep(&lSample);
     gMotorCtrlSample = lSample;
     if (gMotorCtrlState == eMOTORCTRL_CALIB) {
@@ -540,6 +603,8 @@ static void motorCtrlAdcHandler(void) {
 void motorCtrlInit(void) {
     const float lVddaV = (float)bspAdcGetVddaMv() / MOTORCTRL_MV_PER_V;
 
+    gMotorCtrlSecondsPerCycle = 1.0f / (float)SystemCoreClock;
+    gMotorCtrlMaxAgeCycles = (SystemCoreClock / MOTORCTRL_US_PER_S) * MOTORCTRL_ENCODER_MAX_AGE_US;
     gMotorCtrlVoltsPerCount = lVddaV / MOTORCTRL_ADC_FULL_SCALE * MOTORCTRL_VBUS_DIVIDER;
     gMotorCtrlAmpsPerCount = lVddaV / MOTORCTRL_ADC_FULL_SCALE / (MOTORCTRL_SHUNT_OHM * MOTORCTRL_CURRENT_GAIN);
     motorScopeInit();
@@ -619,6 +684,9 @@ int8_t motorCtrlStopSampling(void) {
 
         return (lRet == MOTORCTRL_OK) ? MOTORCTRL_ERR_FAULT : lRet;
     }
+    gMotorCtrlSample.thetaEValid = false;
+    gMotorCtrlSample.thetaE = 0.0f;
+    gMotorCtrlSample.omegaE = 0.0f;
     motorScopeCancel();
     return MOTORCTRL_OK;
 }

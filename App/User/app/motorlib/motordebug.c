@@ -55,6 +55,13 @@ static int8_t motorDebugStatus(void) {
               (long)(lSample.current.b * MOTORCTRL_MA_PER_A),
               (long)(lSample.current.c * MOTORCTRL_MA_PER_A));
     }
+    if (lSample.thetaEValid) {
+        LOG_I(gMotorDebugTag, "thetaE=%lu mdeg, omegaE=%ld mrad/s",
+              (unsigned long)(lSample.thetaE * (MOTORCTRL_MDEG_PER_TURN / MOTORCTRL_TWO_PI)),
+              (long)(lSample.omegaE * MOTORCTRL_MRAD_PER_RAD));
+    } else {
+        LOG_I(gMotorDebugTag, "thetaE invalid, omegaE=%ld mrad/s", (long)(lSample.omegaE * MOTORCTRL_MRAD_PER_RAD));
+    }
     motorTimingPrint();
     return CONSOLE_STATUS_OK;
 }

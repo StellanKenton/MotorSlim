@@ -11,7 +11,7 @@ MotorSlim 电机控制固件，运行在 STM32G431CBU6 上。硬件见 [Shared/D
 | 构建 | CMake + Ninja + arm-none-eabi-gcc |
 | 时钟 / 频率 | SYSCLK 170 MHz（range 1 boost）；PWM 20 kHz 中心对齐，电流环 20 kHz（待实现） |
 | PWM（TIM1） | ARR 4250 中心对齐模式 1；CHx / CHxN 高有效；死区 DTG 34 = 200 ns（示波器实测确认 FD6288 自带死区叠加在 TIM1 死区上，按手册最坏值加余量取）；MOE = 0 时六路输出都为低（OSSI = 1）；调试器暂停内核时 TIM1 冻结、输出关闭。见 `bsppwm.*` |
-| 位置传感器 | AS5600（I2C1，400 kHz，中断收发，1 kHz 读 RAW ANGLE），驱动见 [as5600.md](User/module/as5600/as5600.md)。机械角和转速已有（M 法），2026-12-21 已上板验证；`motor align` 标定电角度零点（2026-12-21 已上板验证），还没有接入电机控制 |
+| 位置传感器 | AS5600（I2C1，400 kHz，中断收发，1 kHz 读 RAW ANGLE），驱动见 [as5600.md](User/module/as5600/as5600.md)。机械角和转速已有（M 法），2026-12-21 已上板验证；`motor align` 标定电角度零点（2026-12-21 已上板验证）；电角度已按转速外推到 20 kHz 中断的每一拍，目前只用于观察，不参与控制（2026-12-23 已上板验证：±10、±50 Hz 方向正确，没有 1 ms 台阶） |
 | 日志 | `LOG_*` → SEGGER RTT 通道 0 |
 | 调试命令行 | console，RTT 下行通道 0 输入，回复走 `LOG_*`，见 [console.md](User/module/console/console.md) |
 | 实时曲线（波形采集统一按此） | scope，二进制帧走 RTT 上行通道 1，电脑端用 [Upper](../Upper/README.md) 画图，见 [scope.md](User/module/scope/scope.md)。两条路：**1 kHz 连续流**看慢变量和稳态（id/iq、转速、电压）：控制中断里每 20 拍取平均后 `scopeQueuePush()`，角度类量取最新值不平均；**20 kHz 触发抓取**看快过程（电流环阶跃、振荡、高速相电流）：控制中断里 `scopeCaptureSample()`，在施加阶跃的同一拍先 `scopeCaptureTrigger()`，抓满后由 comm 任务上传。2026-12-14 实测两条路同时跑都不丢帧，连续流只占 RTT 上限（约 200 KB/s）的 16%，见 [Upper/README.md](../Upper/README.md) 2.2 节。Ozone 采样和串口不作为看波形的手段 |
@@ -125,7 +125,7 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 
 | 命令 | 作用 |
 |---|---|
-| `motor` | 打印状态和故障位（有过跳闸时还打印最后一次跳闸的 VBUS、三相电流和抓取是否触发）、PWM 频率、ARR、DTG（死区 ns）、MOE、当前占空比（从 CCR 读回）、ADC 开关、最近一次 U、V、W、VBUS 原始值和 VBUS 伏特数、开机时用 VREFINT 测得的 VDDA、最近测得的三相偏置和标准差；offset 生效后还打印三相电流（mA），以及上次查看以来 ADC 中断的平均 / 最长耗时和峰值后多久进中断（打印后清零）。首次采样前原始值均为 0 |
+| `motor` | 打印状态和故障位（有过跳闸时还打印最后一次跳闸的 VBUS、三相电流和抓取是否触发）、PWM 频率、ARR、DTG（死区 ns）、MOE、当前占空比（从 CCR 读回）、ADC 开关、最近一次 U、V、W、VBUS 原始值和 VBUS 伏特数、开机时用 VREFINT 测得的 VDDA、最近测得的三相偏置和标准差；offset 生效后还打印三相电流（mA）；转子电角度（mdeg，没有零点或样本过期时显示 invalid）和电角速度（mrad/s）；以及上次查看以来 ADC 中断的平均 / 最长耗时和峰值后多久进中断（打印后清零）。首次采样前原始值均为 0 |
 | `motor start` | 必要时启动 ADC，然后 CALIB → CHARGE → RUN。RUN 保持零占空比（下管全开）直到 `motor stop`。只在 IDLE 且没有挂起请求时接受；CALIB 结束时 VBUS 不在 11.5–17 V 内就停在 CALIB、不开 MOE（欠压在 MOE 关时不跳闸，用 `motor stop` 退出）；过压持续 1 ms 照常跳 FAULT |
 | `motor hold [deg [mV]]` | 静止电压矢量（S1 第 ⑨ 步，S2 第 ② 步加电压参数）。和 `motor start` 一样经 CALIB → CHARGE 进 RUN，然后每拍以 θ = deg（电角度，整数，−360 到 360，省略为 0）、ud = mV（整数，1 到 2500，省略为 1000；超出范围拒绝）、uq = 0 做逆 Park + SVPWM（vdc 用当拍实测 VBUS）写 CCR，1 s（20000 拍）后自动回 IDLE、关 MOE。第一次写 CCR 的那一拍触发抓取，t = 0 那个点是加电压前采的：新 CCR 在下一个谷底才装入，电压比 t = 0 晚 25 µs。抓取忙时不顺延，主循环打印 `hold or step capture rejected`。默认电压、上限和时长见 `motorctrl.h` 的 `MOTORCTRL_OPEN_LOOP_UD_MV`、`MOTORCTRL_HOLD_UD_MAX_MV` 和 `MOTORCTRL_HOLD_SECONDS`；用 `msupper.grab --command "motor hold 0 2000"` 接收抓取 |
 | `motor align` | 电角度零点标定（S3 第 ⑤ 步）。AS5600 不在线或最新样本超过 5 ms 时拒绝。经 CALIB → CHARGE 进 RUN，ud = 2000 mV、uq = 0：先在 θ = 90° 保持 300 ms（避开 180° 死点），再在 θ = 0 至少保持 200 ms，之后每来一个新角度就看最近 20 个连续样本，最大减最小 ≤ 2 格即判停稳，以最新样本为基准展开后取平均，零点 = 方向 × 极对数 × 平均机械角，回绕到 [0, 2π)，回 IDLE 并打印 `align valid: electrical zero=… mdeg`。约定 θe = 方向 × 极对数 × θm − 零点（M1：方向 −1、7 对极）。启动阶段（CALIB、CHARGE）和两段保持各有 1 s 超时，超时、传感器掉线、`motor stop` 或跳闸都不改上一次成功的零点。零点只存在 RAM，断电丢失；`motor` 会打印当前零点或 `no electrical zero`。参数见 `motorctrl.h` 的 `MOTORCTRL_ALIGN_*`、`MOTORCTRL_POLE_PAIRS`、`MOTORCTRL_ENCODER_DIR`。2026-12-21 M1 实测：同一转子位置重复 ±0.15°；7 个极对位置的零点在 5.5–10.1° 之间。从两侧接近（同为 2 V、矢量拉住时读数）每处都差 0.7–1.35°，高低形状相同，所以位置之间约 4.4° 的差来自传感器读数误差（推断为磁铁偏心或磁场弱），摩擦停偏每侧约 0.5°，各处一样。MOE 关闭后转子会滑到齿槽稳定点，最多 17 格（约 10° 电角度），所以零点和位置只能在矢量拉住转子时读 |
@@ -135,7 +135,7 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 | `motor clear` | 在 FAULT 时请求清除，结果由主循环打印（`fault cleared to IDLE` 或拒绝原因） |
 | `motor adc on\|off` | 启动或停止 TIM1 触发的 ADC 采样。`off` 只在 IDLE 且没有挂起请求时接受，等 ADC 停止最多 1 ms（超时报 `ADC stop timed out`）；停的那一拍恰好跳闸时会重新启动 ADC 并拒绝（FAULT 后还要靠中断抓波形和判断清除条件） |
 | `motor offset` | 只做 CALIB：MOE = 0 时采 U、V、W、VBUS 各 1024 点，完成后回到 IDLE，打印三相偏置和标准差、VBUS 的均值和标准差（counts 和按实测 VDDA 换算的伏特）。只在 IDLE 时接受 |
-| `motor cap` | ADC 运行且 `FOCDEBUG_FAST_LOOP_ENABLE` = 0 时，手动触发一次 1024 点（50 µs/点，触发前 204 点 = 10.2 ms）的 `ia,ib,ic,vbus,theta,ud`；`theta`、`ud` 在 `motor hold`、`motor step`、`motor spin` 和 `motor align` 的 RUN 里是命令值，其他时候为 0。抓取一直 armed，触发前历史还没写满时等写满再触发；已有手动请求、正在抓或正在上传时拒绝。用 `msupper.grab --command "motor cap"` 接收；跳闸自动触发的抓取也按同样方式上传 |
+| `motor cap` | ADC 运行且 `FOCDEBUG_FAST_LOOP_ENABLE` = 0 时，手动触发一次 768 点（50 µs/点，共 38.4 ms，触发前 204 点 = 10.2 ms）的 `ia,ib,ic,vbus,theta,ud,theta_e,omega_e`；`theta`、`ud` 在 `motor hold`、`motor step`、`motor spin` 和 `motor align` 的 RUN 里是命令值，其他时候为 0；`theta_e`（rad）、`omega_e`（rad/s）是 AS5600 外推到当拍的电角度和电角速度，先 `motor align` 才有 `theta_e`，没有零点、掉线或样本超过 5 ms 时为 0。抓取一直 armed，触发前历史还没写满时等写满再触发；已有手动请求、正在抓或正在上传时拒绝。用 `msupper.grab --command "motor cap"` 接收；跳闸自动触发的抓取也按同样方式上传 |
 
 `motorCtrlRequestSpin()` 仅供主循环调用，参数为带符号的电频率（mHz）和 V/F 斜率（mV/Hz）。ADC 中断在 IDLE 接收请求时保存目标值。每次进入 RUN 都从零相位、零频率开始，每拍更新频率并回绕相位，转换成 [0, 2π) rad 后与 HOLD 共用逆 Park 和基于实测 VBUS 的 SVPWM。20 kHz 下每拍频率增量为 0.00025 Hz，1 s 到达 ±5 Hz。可在旋转期间用 `motor cap` 手动抓取。
 
