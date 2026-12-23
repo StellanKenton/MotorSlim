@@ -68,6 +68,8 @@ static uint32_t gMotorCtrlAlignNext;
 static uint32_t gMotorCtrlAlignCount;
 static uint32_t gMotorCtrlAlignPrepMs;           /* JEOS acceptance, before CALIB */
 static uint32_t gMotorCtrlAlignSince;            /* DWT at the start of collection */
+static uint16_t gMotorCtrlAlignStartRaw;         /* Angle at the end of the +90 degree hold */
+static volatile int32_t gMotorCtrlAlignMove;     /* Counts moved since then, positive = with the vector */
 static uint32_t gMotorCtrlAlignLast;             /* Last AS5600 sequence consumed */
 static volatile float gMotorCtrlElecOffset;      /* Last successful alignment, rad in [0, 2*pi) */
 static volatile bool gMotorCtrlAlignValid;
@@ -246,13 +248,26 @@ static bool motorCtrlAlignRead(stAs5600Sample *angle) {
 }
 
 /**
-* @brief  : Slide the window by one new read and publish only a settled electrical zero.
+* @brief  : Signed shortest way from one raw angle to another.
+* @param  : to   Later 12-bit angle.
+* @param  : from Earlier 12-bit angle.
+* @return : Counts in [-2048, 2048), correct across 4095 to 0 below half a turn.
+**/
+static inline int32_t motorCtrlRawDelta(uint16_t to, uint16_t from) {
+    const int32_t lDelta = (int32_t)(((uint32_t)to - (uint32_t)from) & AS5600_ANGLE_MASK);
+
+    return (lDelta >= (int32_t)(AS5600_COUNTS_PER_REV / 2U)) ? (lDelta - (int32_t)AS5600_COUNTS_PER_REV) : lDelta;
+}
+
+/**
+* @brief  : Slide the window by one new read; publish the zero once settled in the right place.
 * @param  : raw Latest 12-bit mechanical angle.
-* @return : True if the last full window passed the span limit.
+* @return : MOTORCTRL_OK when published, MOTORCTRL_ALIGN_PENDING while not settled,
+*           MOTORCTRL_ERR_ALIGN_MOVE if settled without following the vector.
 * @note   : JEOS only. Unwrap around the newest sample before both range and mean.
 *           A rejected window keeps its newest samples for the next attempt.
 **/
-static bool motorCtrlAlignPush(uint16_t raw) {
+static int8_t motorCtrlAlignPush(uint16_t raw) {
     const int32_t lTurn = (int32_t)(AS5600_COUNTS_PER_REV * MOTORCTRL_ALIGN_WINDOW);
     int32_t lMin = 0;
     int32_t lMax = 0;
@@ -265,14 +280,11 @@ static bool motorCtrlAlignPush(uint16_t raw) {
         gMotorCtrlAlignCount++;
     }
     if (gMotorCtrlAlignCount < MOTORCTRL_ALIGN_WINDOW) {
-        return false;
+        return MOTORCTRL_ALIGN_PENDING;
     }
     for (uint32_t lIndex = 0U; lIndex < MOTORCTRL_ALIGN_WINDOW; lIndex++) {
-        int32_t lDelta = (int32_t)(((uint32_t)gMotorCtrlAlignRaw[lIndex] - (uint32_t)raw) & AS5600_ANGLE_MASK);
+        const int32_t lDelta = motorCtrlRawDelta(gMotorCtrlAlignRaw[lIndex], raw);
 
-        if (lDelta >= (int32_t)(AS5600_COUNTS_PER_REV / 2U)) {
-            lDelta -= (int32_t)AS5600_COUNTS_PER_REV;
-        }
         if (lDelta < lMin) {
             lMin = lDelta;
         }
@@ -280,9 +292,16 @@ static bool motorCtrlAlignPush(uint16_t raw) {
             lMax = lDelta;
         }
         if ((lMax - lMin) > MOTORCTRL_ALIGN_SPAN) {
-            return false;
+            return MOTORCTRL_ALIGN_PENDING;
         }
         lSum += (int32_t)raw + lDelta;
+    }
+
+    /* A still rotor alone proves nothing: it may be unplugged, blocked or turning the
+       wrong way. The electrical angle must have dropped by a quarter turn. */
+    gMotorCtrlAlignMove = -MOTORCTRL_ENCODER_DIR * motorCtrlRawDelta(raw, gMotorCtrlAlignStartRaw);
+    if ((gMotorCtrlAlignMove < MOTORCTRL_ALIGN_MOVE_MIN) || (gMotorCtrlAlignMove > MOTORCTRL_ALIGN_MOVE_MAX)) {
+        return MOTORCTRL_ERR_ALIGN_MOVE;
     }
 
     /* Keep fractions of a count: one turn in sum units is 4096 * window.
@@ -293,7 +312,7 @@ static bool motorCtrlAlignPush(uint16_t raw) {
     }
     gMotorCtrlElecOffset = (float)lPhase * (MOTORCTRL_TWO_PI / (float)lTurn);
     gMotorCtrlAlignValid = true;
-    return true;
+    return MOTORCTRL_OK;
 }
 
 /**
@@ -331,6 +350,9 @@ static void motorCtrlAlign(stMotorCtrlSample *sample) {
         motorCtrlFinishAlign(MOTORCTRL_ERR_ENCODER);
         return;
     }
+    if (gMotorCtrlHoldTicks == lPreTicks) {
+        gMotorCtrlAlignStartRaw = lAngle.raw;   /* Still at +90: the zero vector loads after this beat */
+    }
     if (gMotorCtrlHoldTicks == lWaitTicks) {
         gMotorCtrlAlignSince = bspTickGetCycles();
         gMotorCtrlAlignLast = lAngle.sequence;
@@ -341,9 +363,13 @@ static void motorCtrlAlign(stMotorCtrlSample *sample) {
             gMotorCtrlAlignCount = 0U;
         }
         gMotorCtrlAlignLast = lAngle.sequence;
-        if (((lAngle.cycles - gMotorCtrlAlignSince) <= (uint32_t)INT32_MAX) && motorCtrlAlignPush(lAngle.raw)) {
-            motorCtrlFinishAlign(MOTORCTRL_OK);
-            return;
+        if ((lAngle.cycles - gMotorCtrlAlignSince) <= (uint32_t)INT32_MAX) {
+            const int8_t lResult = motorCtrlAlignPush(lAngle.raw);
+
+            if (lResult != MOTORCTRL_ALIGN_PENDING) {
+                motorCtrlFinishAlign(lResult);
+                return;
+            }
         }
     }
     if (motorCtrlApplyVector(sample, lTheta, lUd)) {
@@ -1019,6 +1045,7 @@ static void motorCtrlReportEvents(void) {
     uint32_t lHoldCaptureMisses;
     uint32_t lAlignSeq;
     int8_t lAlignResult;
+    int32_t lAlignMove;
     float lElecOffset;
 
     __disable_irq();
@@ -1028,6 +1055,7 @@ static void motorCtrlReportEvents(void) {
     lHoldCaptureMisses = gMotorCtrlHoldCaptureMisses;
     lAlignSeq = gMotorCtrlAlignSeq;
     lAlignResult = gMotorCtrlAlignResult;
+    lAlignMove = gMotorCtrlAlignMove;
     lElecOffset = gMotorCtrlElecOffset;
     __set_PRIMASK(lPrimask);
 
@@ -1035,10 +1063,14 @@ static void motorCtrlReportEvents(void) {
         gMotorCtrlSeenAlignSeq = lAlignSeq;
         if (lAlignResult == MOTORCTRL_OK) {
             motorCtrlLogAlignment(lElecOffset, true);
+            LOG_I(gMotorCtrlTag, "align: rotor moved %ld counts from +90 to 0 degrees", (long)lAlignMove);
         } else if (lAlignResult == MOTORCTRL_ERR_ALIGN_PREP) {
             LOG_W(gMotorCtrlTag, "align startup timed out after %u ms, zero unchanged", MOTORCTRL_ALIGN_TIMEOUT_MS);
         } else if (lAlignResult == MOTORCTRL_ERR_ALIGN_TIMEOUT) {
             LOG_W(gMotorCtrlTag, "align timed out after %u ms, zero unchanged", MOTORCTRL_ALIGN_TIMEOUT_MS);
+        } else if (lAlignResult == MOTORCTRL_ERR_ALIGN_MOVE) {
+            LOG_W(gMotorCtrlTag, "align failed: rotor moved %ld counts, expected %ld to %ld, zero unchanged",
+                  (long)lAlignMove, (long)MOTORCTRL_ALIGN_MOVE_MIN, (long)MOTORCTRL_ALIGN_MOVE_MAX);
         } else {
             LOG_W(gMotorCtrlTag, "align aborted: AS5600 offline or stale, zero unchanged");
         }

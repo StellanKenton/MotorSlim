@@ -39,6 +39,8 @@
 #define MOTORCTRL_ERR_ENCODER         (-23)     /* AS5600 offline or stale */
 #define MOTORCTRL_ERR_ALIGN_TIMEOUT   (-24)     /* No stable window before the deadline */
 #define MOTORCTRL_ERR_ALIGN_PREP      (-25)     /* Startup timed out before alignment */
+#define MOTORCTRL_ALIGN_PENDING       0         /* Window not settled yet, internal */
+#define MOTORCTRL_ERR_ALIGN_MOVE      (-26)     /* Rotor did not follow the vector from +90 to 0 degrees */
 
 /* M1 with AS5600 DIR low. Electrical zero is stored in RAM, in radians. */
 #define MOTORCTRL_POLE_PAIRS          7L
@@ -49,6 +51,10 @@
 #define MOTORCTRL_ALIGN_TIMEOUT_MS    1000U     /* Separate budgets for startup and both holds combined */
 #define MOTORCTRL_ALIGN_WINDOW        20U       /* Distinct consecutive RAW ANGLE samples */
 #define MOTORCTRL_ALIGN_SPAN          2L        /* Max minus min in mechanical counts */
+/* +90 to 0 electrical degrees is 4096 / 7 / 4 = 146 counts; about 30 % either way
+   covers friction and sensor error. Negative = the rotor turned the wrong way. */
+#define MOTORCTRL_ALIGN_MOVE_MIN      100L
+#define MOTORCTRL_ALIGN_MOVE_MAX      190L
 #define MOTORCTRL_ENCODER_MAX_AGE_US  5000U     /* Five nominal AS5600 read periods */
 #define MOTORCTRL_FILTER_DELAY_S      0.000286f /* AS5600 filter only */
 #define MOTORCTRL_US_PER_S            1000000U
