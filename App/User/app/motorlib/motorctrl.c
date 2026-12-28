@@ -20,6 +20,7 @@
 #include "motorctrl.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include "stm32g4xx.h"
 
 #include "as5600.h"
@@ -46,6 +47,9 @@ static volatile float gMotorCtrlHoldUdRequest;  /* Main writes before posting HO
 static float gMotorCtrlHoldUd;                  /* JEOS only: copied with HOLD, or the first STEP voltage */
 static volatile float gMotorCtrlStepUdRequest;  /* Main writes before posting VOLTAGE_STEP */
 static float gMotorCtrlStepUd;                  /* JEOS only: second STEP voltage */
+static volatile stMotorCtrlCurrentStep gMotorCtrlCurrentRequest;   /* Main writes before posting CURRENT_STEP */
+static stMotorCtrlCurrentStep gMotorCtrlCurrentStep;    /* JEOS only: copied when CURRENT_STEP is taken */
+static stFocPiDq gMotorCtrlPi;                  /* JEOS only: cleared at every RUN entry */
 static uint32_t gMotorCtrlHoldTicks;            /* JEOS only: completed HOLD, STEP or ALIGN writes */
 static uint32_t gMotorCtrlChargeTicks;          /* JEOS only */
 static float gMotorCtrlAppliedTheta;            /* JEOS only: angle of the last vector written to CCR */
@@ -127,6 +131,10 @@ static void motorCtrlEnter(eMotorCtrlState next) {
         bspPwmOutputEnable();
         break;
     case eMOTORCTRL_RUN:
+        (void)focPiDqReset(&gMotorCtrlPi);
+        /* The next beat measures before it writes a vector: use the coming angle, not
+           the one left by the last run. */
+        gMotorCtrlAppliedTheta = gMotorCtrlHoldTheta;
         gMotorCtrlHoldTicks = 0U;
         gMotorCtrlSpinStep = 0;
         gMotorCtrlSpinPhase = 0;
@@ -158,21 +166,22 @@ static void motorCtrlTrip(uint32_t mask, const stMotorCtrlSample *sample) {
 }
 
 /**
-* @brief  : Apply the open-loop voltage at the requested electrical angle.
+* @brief  : Apply a d/q voltage at the requested electrical angle.
 * @param  : sample Converted measurements and command channels for this beat.
 * @param  : theta Electrical angle in rad.
 * @param  : ud Voltage in V along that angle.
+* @param  : uq Voltage in V, 90 electrical degrees ahead of it.
 * @return : True after writing all three duties, false after a calculation trip.
 * @note   : JEOS only. All modes use the measured bus voltage.
 **/
-static bool motorCtrlApplyVector(stMotorCtrlSample *sample, float theta, float ud) {
+static bool motorCtrlApplyVector(stMotorCtrlSample *sample, float theta, float ud, float uq) {
     stFocMathAlphaBeta lVoltage;
     stFocMathAbc lDuty;
     float lSin;
     float lCos;
 
     bspCordicSinCos(theta, &lSin, &lCos);
-    if ((focMathInvParkSinCos(ud, MOTORCTRL_OPEN_LOOP_UQ_V, lSin, lCos, &lVoltage) != FOCMATH_OK) ||
+    if ((focMathInvParkSinCos(ud, uq, lSin, lCos, &lVoltage) != FOCMATH_OK) ||
         (focMathSvpwm(lVoltage.alpha, lVoltage.beta, sample->vbus, &lDuty) != FOCMATH_OK)) {
         motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
         return false;
@@ -181,7 +190,7 @@ static bool motorCtrlApplyVector(stMotorCtrlSample *sample, float theta, float u
     gMotorCtrlAppliedTheta = theta;
     sample->theta = theta;
     sample->ud = ud;
-    sample->uq = MOTORCTRL_OPEN_LOOP_UQ_V;
+    sample->uq = uq;
     return true;
 }
 
@@ -248,7 +257,7 @@ static void motorCtrlEstimateAngle(stMotorCtrlSample *sample, uint32_t now) {
 * @param  : sample This beat, with currents and thetaE filled in.
 * @return : None
 * @note   : JEOS only, every beat, before the state machine, so a trip records them.
-*           The angle belongs to the sampling instant. HOLD, STEP and ALIGN use the
+*           The angle belongs to the sampling instant. HOLD, both STEPs and ALIGN use the
 *           command angle: the vector acting now was written on the previous beat.
 *           Every other mode uses the rotor angle and reports zero without a valid
 *           one. The mode of the last startup request stays in effect in IDLE.
@@ -256,6 +265,7 @@ static void motorCtrlEstimateAngle(stMotorCtrlSample *sample, uint32_t now) {
 static void motorCtrlMeasureDq(stMotorCtrlSample *sample) {
     const bool lCommandFrame = (gMotorCtrlStartup == eMOTORCTRL_REQUEST_HOLD) ||
                                (gMotorCtrlStartup == eMOTORCTRL_REQUEST_VOLTAGE_STEP) ||
+                               (gMotorCtrlStartup == eMOTORCTRL_REQUEST_CURRENT_STEP) ||
                                (gMotorCtrlStartup == eMOTORCTRL_REQUEST_ALIGN);
     stFocMathAlphaBeta lCurrent;
     float lSin;
@@ -407,7 +417,7 @@ static void motorCtrlAlign(stMotorCtrlSample *sample) {
             }
         }
     }
-    if (motorCtrlApplyVector(sample, lTheta, lUd)) {
+    if (motorCtrlApplyVector(sample, lTheta, lUd, MOTORCTRL_OPEN_LOOP_UQ_V)) {
         gMotorCtrlHoldTicks++;
     }
 }
@@ -426,7 +436,7 @@ static void motorCtrlHold(stMotorCtrlSample *sample) {
         motorCtrlEnter(eMOTORCTRL_IDLE);
         return;
     }
-    if (!motorCtrlApplyVector(sample, gMotorCtrlHoldTheta, gMotorCtrlHoldUd)) {
+    if (!motorCtrlApplyVector(sample, gMotorCtrlHoldTheta, gMotorCtrlHoldUd, MOTORCTRL_OPEN_LOOP_UQ_V)) {
         return;
     }
     if ((gMotorCtrlHoldTicks == 0U) && (motorScopeTriggerNow() != SCOPE_OK)) {
@@ -450,7 +460,40 @@ static void motorCtrlVoltageStep(stMotorCtrlSample *sample) {
         motorCtrlEnter(eMOTORCTRL_IDLE);
         return;
     }
-    if (!motorCtrlApplyVector(sample, gMotorCtrlHoldTheta, lSecond ? gMotorCtrlStepUd : gMotorCtrlHoldUd)) {
+    if (!motorCtrlApplyVector(sample, gMotorCtrlHoldTheta, lSecond ? gMotorCtrlStepUd : gMotorCtrlHoldUd,
+                              MOTORCTRL_OPEN_LOOP_UQ_V)) {
+        return;
+    }
+    if ((gMotorCtrlHoldTicks == MOTORCTRL_STEP_TICKS) && (motorScopeTriggerNow() != SCOPE_OK)) {
+        gMotorCtrlHoldCaptureMisses++;
+    }
+    gMotorCtrlHoldTicks++;
+}
+
+/**
+* @brief  : Regulate the d-axis current at theta = 0 to the first, then the second reference.
+* @param  : sample This beat, with currentDq measured at the same fixed angle.
+* @return : None
+* @note   : JEOS only, in RUN. The first beat that uses the second reference triggers the
+*           capture: its sample at t = 0 precedes the step, and the voltage computed from
+*           it loads 25 us later. No feedforward: the rotor stands still. A failed PI
+*           trips with MOTORCTRL_FAULT_FOC.
+**/
+static void motorCtrlCurrentStep(stMotorCtrlSample *sample) {
+    const bool lSecond = gMotorCtrlHoldTicks >= MOTORCTRL_STEP_TICKS;
+    const stFocMathDq lRef = {lSecond ? gMotorCtrlCurrentStep.toA : gMotorCtrlCurrentStep.fromA, 0.0f};
+    const stFocMathDq lFeedForward = {0.0f, 0.0f};
+    stFocMathDq lVoltage;
+
+    if (gMotorCtrlHoldTicks >= (2U * MOTORCTRL_STEP_TICKS)) {
+        motorCtrlEnter(eMOTORCTRL_IDLE);
+        return;
+    }
+    if (focPiDqStep(&gMotorCtrlPi, &lRef, &sample->currentDq, &lFeedForward, MOTORCTRL_CURRENT_LIMIT_V, &lVoltage) != FOCPI_OK) {
+        motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
+        return;
+    }
+    if (!motorCtrlApplyVector(sample, gMotorCtrlHoldTheta, lVoltage.d, lVoltage.q)) {
         return;
     }
     if ((gMotorCtrlHoldTicks == MOTORCTRL_STEP_TICKS) && (motorScopeTriggerNow() != SCOPE_OK)) {
@@ -491,7 +534,7 @@ static void motorCtrlSpin(stMotorCtrlSample *sample) {
     lUd = MOTORCTRL_OPEN_LOOP_UD_V +
           (gMotorCtrlSpinSlope * (float)((gMotorCtrlSpinStep < 0) ? -gMotorCtrlSpinStep : gMotorCtrlSpinStep));
     /* A phase just below one turn can round to 2*pi in single precision. */
-    (void)motorCtrlApplyVector(sample, (lTheta < MOTORCTRL_TWO_PI) ? lTheta : 0.0f, lUd);
+    (void)motorCtrlApplyVector(sample, (lTheta < MOTORCTRL_TWO_PI) ? lTheta : 0.0f, lUd, MOTORCTRL_OPEN_LOOP_UQ_V);
 }
 
 /**
@@ -546,6 +589,7 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
     case eMOTORCTRL_IDLE:
         if ((lRequest == eMOTORCTRL_REQUEST_START) || (lRequest == eMOTORCTRL_REQUEST_HOLD) ||
             (lRequest == eMOTORCTRL_REQUEST_SPIN) || (lRequest == eMOTORCTRL_REQUEST_VOLTAGE_STEP) ||
+            (lRequest == eMOTORCTRL_REQUEST_CURRENT_STEP) ||
             (lRequest == eMOTORCTRL_REQUEST_ALIGN) || (lRequest == eMOTORCTRL_REQUEST_OFFSET)) {
             gMotorCtrlStartup = lRequest;
             if (lRequest == eMOTORCTRL_REQUEST_ALIGN) {
@@ -557,6 +601,12 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
                 gMotorCtrlHoldTheta = gMotorCtrlHoldThetaRequest;
                 gMotorCtrlHoldUd = gMotorCtrlHoldUdRequest;
                 gMotorCtrlStepUd = gMotorCtrlStepUdRequest;
+            } else if (lRequest == eMOTORCTRL_REQUEST_CURRENT_STEP) {
+                gMotorCtrlHoldTheta = gMotorCtrlHoldThetaRequest;
+                gMotorCtrlCurrentStep = gMotorCtrlCurrentRequest;
+                gMotorCtrlPi.d.kp = gMotorCtrlCurrentStep.kp;
+                gMotorCtrlPi.d.kiTs = gMotorCtrlCurrentStep.kiTs;
+                gMotorCtrlPi.q = gMotorCtrlPi.d;    /* RUN entry clears both integrators */
             }
             motorCtrlEnter(eMOTORCTRL_CALIB);
         }
@@ -585,6 +635,8 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
             motorCtrlAlign(sample);
         } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_VOLTAGE_STEP) {
             motorCtrlVoltageStep(sample);
+        } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_CURRENT_STEP) {
+            motorCtrlCurrentStep(sample);
         } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_SPIN) {
             motorCtrlSpin(sample);
         } else if (gMotorCtrlStartup != eMOTORCTRL_REQUEST_START) {
@@ -763,11 +815,12 @@ int8_t motorCtrlStopSampling(void) {
 * @param  : stepUd Second voltage for VOLTAGE_STEP in V.
 * @param  : spinStep Signed target phase increment for SPIN.
 * @param  : spinSlope V/F slope for SPIN in V per unit of phase increment.
+* @param  : currentStep Arguments of CURRENT_STEP, NULL for every other request.
 * @return : MOTORCTRL_OK, MOTORCTRL_ERR_STATE or MOTORCTRL_ERR_ADC_START.
 * @note   : Publish parameters and request together. A refused request cannot
 *           change the angle, voltage or frequency of an accepted operation.
 **/
-static int8_t motorCtrlPostStartup(eMotorCtrlRequest request, float holdThetaRad, float holdUd, float stepUd, int32_t spinStep, float spinSlope) {
+static int8_t motorCtrlPostStartup(eMotorCtrlRequest request, float holdThetaRad, float holdUd, float stepUd, int32_t spinStep, float spinSlope, const stMotorCtrlCurrentStep *currentStep) {
     int8_t lRet = motorCtrlStartSampling();
     uint32_t lPrimask;
 
@@ -782,6 +835,9 @@ static int8_t motorCtrlPostStartup(eMotorCtrlRequest request, float holdThetaRad
         gMotorCtrlStepUdRequest = stepUd;
         gMotorCtrlSpinStepRequest = spinStep;
         gMotorCtrlSpinSlopeRequest = spinSlope;
+        if (currentStep != NULL) {
+            gMotorCtrlCurrentRequest = *currentStep;
+        }
         gMotorCtrlRequest = request;
     } else {
         lRet = MOTORCTRL_ERR_STATE;
@@ -797,7 +853,7 @@ static int8_t motorCtrlPostStartup(eMotorCtrlRequest request, float holdThetaRad
 * @note   : Main loop only.
 **/
 int8_t motorCtrlRequestStart(bool runAfterCalib) {
-    return motorCtrlPostStartup(runAfterCalib ? eMOTORCTRL_REQUEST_START : eMOTORCTRL_REQUEST_OFFSET, 0.0f, 0.0f, 0.0f, 0, 0.0f);
+    return motorCtrlPostStartup(runAfterCalib ? eMOTORCTRL_REQUEST_START : eMOTORCTRL_REQUEST_OFFSET, 0.0f, 0.0f, 0.0f, 0, 0.0f, NULL);
 }
 
 /**
@@ -812,7 +868,7 @@ int8_t motorCtrlRequestAlign(void) {
     if (!motorCtrlAlignRead(&lAngle)) {
         return MOTORCTRL_ERR_ENCODER;
     }
-    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_ALIGN, 0.0f, 0.0f, 0.0f, 0, 0.0f);
+    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_ALIGN, 0.0f, 0.0f, 0.0f, 0, 0.0f, NULL);
 }
 
 /**
@@ -826,7 +882,7 @@ int8_t motorCtrlRequestHold(float thetaRad, int32_t udMilliVolt) {
     if ((udMilliVolt <= 0L) || (udMilliVolt > MOTORCTRL_HOLD_UD_MAX_MV)) {
         return MOTORCTRL_ERR_VOLTAGE;
     }
-    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_HOLD, thetaRad, (float)udMilliVolt / (float)MOTORCTRL_MV_PER_V, 0.0f, 0, 0.0f);
+    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_HOLD, thetaRad, (float)udMilliVolt / (float)MOTORCTRL_MV_PER_V, 0.0f, 0, 0.0f, NULL);
 }
 
 /**
@@ -842,7 +898,36 @@ int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt) {
         return MOTORCTRL_ERR_VOLTAGE;
     }
     return motorCtrlPostStartup(eMOTORCTRL_REQUEST_VOLTAGE_STEP, 0.0f, (float)fromMilliVolt / (float)MOTORCTRL_MV_PER_V,
-                                (float)toMilliVolt / (float)MOTORCTRL_MV_PER_V, 0, 0.0f);
+                                (float)toMilliVolt / (float)MOTORCTRL_MV_PER_V, 0, 0.0f, NULL);
+}
+
+/**
+* @brief  : Post a closed-loop d-axis current step at theta = 0, through CALIB and CHARGE.
+* @param  : fromMilliAmp First reference in mA, 1 to MOTORCTRL_CURRENT_MAX_MA.
+* @param  : toMilliAmp Second reference in mA, same range, above or below the first.
+* @param  : bandwidthHz Current loop bandwidth in Hz, sets both gains.
+* @return : MOTORCTRL_ERR_CURRENT, MOTORCTRL_ERR_BANDWIDTH or the startup request result.
+* @note   : Main loop only. Each reference lasts MOTORCTRL_STEP_TICKS, then RUN returns to
+*           IDLE by itself. A positive id holds the rotor at 0 degrees; a negative one
+*           would turn it around. Align the rotor with a hold at 0 degrees first.
+**/
+int8_t motorCtrlRequestCurrentStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz) {
+    const float lOmegaC = MOTORCTRL_TWO_PI * (float)bandwidthHz;
+    const stMotorCtrlCurrentStep lStep = {
+        .fromA = (float)fromMilliAmp / (float)MOTORCTRL_MA_PER_A,
+        .toA = (float)toMilliAmp / (float)MOTORCTRL_MA_PER_A,
+        .kp = MOTORCTRL_MOTOR_LS_H * lOmegaC,
+        .kiTs = MOTORCTRL_MOTOR_RS_OHM * lOmegaC / (float)BSPPWM_PERIOD_HZ,
+    };
+
+    if ((fromMilliAmp <= 0L) || (fromMilliAmp > MOTORCTRL_CURRENT_MAX_MA) ||
+        (toMilliAmp <= 0L) || (toMilliAmp > MOTORCTRL_CURRENT_MAX_MA)) {
+        return MOTORCTRL_ERR_CURRENT;
+    }
+    if ((bandwidthHz < MOTORCTRL_CURRENT_BW_MIN_HZ) || (bandwidthHz > MOTORCTRL_CURRENT_BW_MAX_HZ)) {
+        return MOTORCTRL_ERR_BANDWIDTH;
+    }
+    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_CURRENT_STEP, 0.0f, 0.0f, 0.0f, 0, 0.0f, &lStep);
 }
 
 /**
@@ -866,7 +951,7 @@ int8_t motorCtrlRequestSpin(int32_t targetMilliHz, int32_t milliVoltPerHz) {
         return MOTORCTRL_ERR_VOLTAGE;
     }
     return motorCtrlPostStartup(eMOTORCTRL_REQUEST_SPIN, 0.0f, 0.0f, 0.0f, targetMilliHz * lCountsPerMilliHz,
-                                (float)milliVoltPerHz / ((float)MOTORCTRL_MV_PER_V * (float)BSPPWM_PERIOD_HZ));
+                                (float)milliVoltPerHz / ((float)MOTORCTRL_MV_PER_V * (float)BSPPWM_PERIOD_HZ), NULL);
 }
 
 /**

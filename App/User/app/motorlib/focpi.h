@@ -1,8 +1,9 @@
 /************************************************************************************
 * @file     : focpi.h
-* @brief    : Single-axis current PI for the FOC current loop.
+* @brief    : Current PI for the FOC current loop, single axis and d/q pair.
 * @details  : One instance per axis (d and q), one call per 50 us control beat.
-*             Ported from foclearn sim/current_pi.py. Pure computation, no logging,
+*             focPiStep() is ported from foclearn sim/current_pi.py; focPiDqStep()
+*             runs both axes under one voltage limit. Pure computation, no logging,
 *             no global state and no chip header, so the same file is also built on
 *             the PC for SIL. An instance has a single owner: once the loop runs,
 *             only the control interrupt may touch it.
@@ -15,6 +16,8 @@
 #define FOCPI_H
 
 #include <stdint.h>
+
+#include "focmath.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -31,8 +34,16 @@ typedef struct {
     float integral;     /* Integrator (V) */
 } stFocPi;
 
+/* Both current axes. Set the gains of each axis, then call focPiDqReset(). */
+typedef struct {
+    stFocPi d;
+    stFocPi q;
+} stFocPiDq;
+
 int8_t focPiReset(stFocPi *pi);
 int8_t focPiStep(stFocPi *pi, float ref, float meas, float feedForward, float limit, float *out);
+int8_t focPiDqReset(stFocPiDq *pi);
+int8_t focPiDqStep(stFocPiDq *pi, const stFocMathDq *ref, const stFocMathDq *meas, const stFocMathDq *feedForward, float limit, stFocMathDq *out);
 
 #ifdef __cplusplus
 }

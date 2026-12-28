@@ -128,6 +128,7 @@ target_compile_options(${PROJECT_NAME} PRIVATE
     -ffunction-sections
     -fdata-sections
     -fstack-usage
+    -fno-math-errno     # sqrtf becomes one VSQRT, also with -Og; nothing reads errno
     $<$<CONFIG:Debug>:-Og -g3>
     $<$<CONFIG:Release>:-O2 -g>
     $<$<COMPILE_LANGUAGE:ASM>:-x assembler-with-cpp>

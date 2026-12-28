@@ -17,6 +17,7 @@
 
 #include "bspadc.h"
 #include "focmath.h"
+#include "focpi.h"
 
 /* vbus = adc x VDDA / 4096 x 26 (R45 75k / R46 3k, Shared/Docum/hardware.md 4.2);
    i = (adc - offset) x VDDA / 4096 / (5 mohm x 7.333). VDDA comes from VREFINT. */
@@ -41,6 +42,8 @@
 #define MOTORCTRL_ERR_ALIGN_PREP      (-25)     /* Startup timed out before alignment */
 #define MOTORCTRL_ALIGN_PENDING       0         /* Window not settled yet, internal */
 #define MOTORCTRL_ERR_ALIGN_MOVE      (-26)     /* Rotor did not follow the vector from +90 to 0 degrees */
+#define MOTORCTRL_ERR_CURRENT         (-27)     /* Current reference outside 1 to MOTORCTRL_CURRENT_MAX_MA */
+#define MOTORCTRL_ERR_BANDWIDTH       (-28)     /* Outside MOTORCTRL_CURRENT_BW_MIN_HZ to _MAX_HZ */
 
 /* M1 with AS5600 DIR low. Electrical zero is stored in RAM, in radians. */
 #define MOTORCTRL_POLE_PAIRS          7L
@@ -75,6 +78,15 @@
 /* STEP: 50 ms at each voltage. The rotor settles in about 20 ms and the capture keeps
    10.2 ms before its trigger; the 28 ms after the trigger end inside the second part. */
 #define MOTORCTRL_STEP_TICKS          1000U
+/* Current loop, M1 (2804) measured in S2. Pole-zero cancellation: Kp = L * wc, Ki = R * wc. */
+#define MOTORCTRL_MOTOR_RS_OHM        2.79f
+#define MOTORCTRL_MOTOR_LS_H          0.00076f
+/* Same bound as HOLD: a wrong PI at standstill ends at 0.9 A, below the 1.8 A trip. */
+#define MOTORCTRL_CURRENT_LIMIT_V     ((float)MOTORCTRL_HOLD_UD_MAX_MV / (float)MOTORCTRL_MV_PER_V)
+#define MOTORCTRL_CURRENT_MAX_MA      500L      /* 100 -> 500 mA at 1 kHz needs 2.3 V, below the limit */
+#define MOTORCTRL_CURRENT_BW_HZ       500L      /* Default bandwidth */
+#define MOTORCTRL_CURRENT_BW_MIN_HZ   100L
+#define MOTORCTRL_CURRENT_BW_MAX_HZ   2000L     /* 12 % overshoot in simulation from the 50 us delay */
 #define MOTORCTRL_SPIN_RAMP_HZ_S      5L        /* Electrical Hz per second */
 /* SPIN V/F slope: 2*pi * 0.0035 Wb = 22 mV per electrical Hz cancels the back-EMF (2804). */
 #define MOTORCTRL_SPIN_MV_PER_HZ      22L
@@ -107,6 +119,7 @@ typedef enum {
     eMOTORCTRL_REQUEST_HOLD,
     eMOTORCTRL_REQUEST_SPIN,
     eMOTORCTRL_REQUEST_VOLTAGE_STEP,
+    eMOTORCTRL_REQUEST_CURRENT_STEP,
     eMOTORCTRL_REQUEST_STOP,
     eMOTORCTRL_REQUEST_CLEAR,
     eMOTORCTRL_REQUEST_ALIGN
@@ -133,6 +146,14 @@ typedef struct {
     int8_t captureResult;
 } stMotorCtrlFault;
 
+/* Arguments of CURRENT_STEP. The gains apply to both axes: Ld = Lq on M1. */
+typedef struct {
+    float fromA;            /* First d-axis reference in A */
+    float toA;              /* Second d-axis reference in A */
+    float kp;               /* V/A */
+    float kiTs;             /* V/A per beat */
+} stMotorCtrlCurrentStep;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -149,6 +170,7 @@ int8_t motorCtrlRequestStart(bool runAfterCalib);
 int8_t motorCtrlRequestAlign(void);
 int8_t motorCtrlRequestHold(float thetaRad, int32_t udMilliVolt);
 int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt);
+int8_t motorCtrlRequestCurrentStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz);
 int8_t motorCtrlRequestSpin(int32_t targetMilliHz, int32_t milliVoltPerHz);  /* Signed electrical frequency */
 int8_t motorCtrlRequestStop(void);
 int8_t motorCtrlRequestClear(void);

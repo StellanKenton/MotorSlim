@@ -1,6 +1,6 @@
 /************************************************************************************
 * @file     : focpi.c
-* @brief    : Single-axis current PI for the FOC current loop.
+* @brief    : Current PI for the FOC current loop, single axis and d/q pair.
 * @details  : See focpi.h. Single precision only.
 * @author   : Stellan
 * @date     : 2026-12-28
@@ -9,6 +9,7 @@
 ***********************************************************************************/
 #include "focpi.h"
 
+#include <math.h>
 #include <stddef.h>
 
 /**
@@ -71,5 +72,59 @@ int8_t focPiStep(stFocPi *pi, float ref, float meas, float feedForward, float li
     *out = lOutput;
     return FOCPI_OK;
 
+}
+
+/**
+* @brief  : Clear both integrators, keep the gains.
+* @param  : pi PI pair.
+* @return : FOCPI_OK on success, FOCPI_ERR_NULL on failure.
+* @note   : Task or ISR context. Call before the loop closes.
+**/
+int8_t focPiDqReset(stFocPiDq *pi) {
+    if (pi == NULL) {
+        return FOCPI_ERR_NULL;
+    }
+    pi->d.integral = 0.0f;
+    pi->q.integral = 0.0f;
+    return FOCPI_OK;
+}
+
+/**
+* @brief  : Run one control beat of both axes under one voltage vector limit.
+* @param  : pi          PI pair.
+* @param  : ref         Current references (A).
+* @param  : meas        Measured currents (A), same frame as ref.
+* @param  : feedForward Feedforward voltages (V), part of the limited vector.
+* @param  : limit       Limit of the voltage vector length (V), >= 0.
+* @param  : out         Output voltages (V), vector length within limit.
+* @return : FOCPI_OK on success, FOCPI_ERR_NULL or FOCPI_ERR_PARAM on failure.
+* @note   : The d axis has priority, the q axis gets what is left. On failure both
+*             integrators and *out stay unchanged. Task or ISR context.
+**/
+int8_t focPiDqStep(stFocPiDq *pi, const stFocMathDq *ref, const stFocMathDq *meas, const stFocMathDq *feedForward, float limit, stFocMathDq *out) {
+    stFocMathDq lOut;
+    float lQMaxSq;
+    float lQLimit;
+    int8_t lRet;
+
+    if ((pi == NULL) || (ref == NULL) || (meas == NULL) || (feedForward == NULL) || (out == NULL)) {
+        return FOCPI_ERR_NULL;
+    }
+
+    lRet = focPiStep(&pi->d, ref->d, meas->d, feedForward->d, limit, &lOut.d);
+    if (lRet != FOCPI_OK) {
+        return lRet;
+    }
+
+    lQMaxSq = limit * limit - lOut.d * lOut.d;
+    lQLimit = (lQMaxSq > 0.0f) ? sqrtf(lQMaxSq) : 0.0f;
+
+    lRet = focPiStep(&pi->q, ref->q, meas->q, feedForward->q, lQLimit, &lOut.q);
+    if (lRet != FOCPI_OK) {
+        return lRet;
+    }
+
+    *out = lOut;
+    return FOCPI_OK;
 }
 /**************************End of file********************************/

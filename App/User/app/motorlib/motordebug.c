@@ -88,6 +88,12 @@ static int8_t motorDebugError(const char *command, int8_t result) {
     case MOTORCTRL_ERR_VOLTAGE:
         lReason = "voltage must be above 0 and within MOTORCTRL_HOLD_UD_MAX_MV (spin: at the target Hz), and a step must rise";
         break;
+    case MOTORCTRL_ERR_CURRENT:
+        lReason = "both currents must be within 1 to MOTORCTRL_CURRENT_MAX_MA";
+        break;
+    case MOTORCTRL_ERR_BANDWIDTH:
+        lReason = "bandwidth outside MOTORCTRL_CURRENT_BW_MIN_HZ to _MAX_HZ";
+        break;
     case MOTORCTRL_ERR_ADC_START:
         lReason = "ADC start failed";
         break;
@@ -179,6 +185,33 @@ static bool motorDebugParseStep(const char *text, long *from, long *to) {
     }
     *to = strtol(&lEnd[1], &lEnd, MOTORDEBUG_DECIMAL_BASE);
     return *lEnd == '\0';
+}
+
+/**
+* @brief  : Parse "motor cur <mA1> <mA2> [Hz]".
+* @param  : text Text after "cur ".
+* @param  : values First current, second current, bandwidth (default when omitted).
+* @return : True for two or three unsigned whole numbers separated by one space.
+* @note   : motorCtrlRequestCurrentStep() checks the ranges.
+**/
+static bool motorDebugParseCurrent(const char *text, long values[MOTORDEBUG_CUR_ARGS]) {
+    char *lEnd;
+
+    values[MOTORDEBUG_CUR_ARGS - 1U] = MOTORCTRL_CURRENT_BW_HZ;
+    for (uint32_t lIndex = 0U; lIndex < MOTORDEBUG_CUR_ARGS; lIndex++) {
+        if ((*text < '0') || (*text > '9')) {
+            return false;
+        }
+        values[lIndex] = strtol(text, &lEnd, MOTORDEBUG_DECIMAL_BASE);
+        if (*lEnd == '\0') {
+            return lIndex >= (MOTORDEBUG_CUR_ARGS - 2U);     /* Only the bandwidth is optional */
+        }
+        if (*lEnd != ' ') {
+            return false;
+        }
+        text = &lEnd[1];
+    }
+    return false;       /* Text after the last number */
 }
 
 /**
@@ -288,6 +321,20 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
         }
         return motorDebugShowResult(arguments, lResult);
     }
+    if (strncmp(arguments, "cur ", strlen("cur ")) == 0) {
+        long lValues[MOTORDEBUG_CUR_ARGS];
+        int8_t lResult;
+
+        if (!motorDebugParseCurrent(&arguments[strlen("cur ")], lValues)) {
+            return CONSOLE_STATUS_INVALID_ARGUMENT;
+        }
+        lResult = motorCtrlRequestCurrentStep((int32_t)lValues[0], (int32_t)lValues[1], (int32_t)lValues[2]);
+        if (lResult == MOTORCTRL_OK) {
+            LOG_I(gMotorDebugTag, "current step requested: id %ld -> %ld mA at %ld Hz, %lu beats each, capture on the step",
+                  lValues[0], lValues[1], lValues[2], (unsigned long)MOTORCTRL_STEP_TICKS);
+        }
+        return motorDebugShowResult(arguments, lResult);
+    }
     if (strncmp(arguments, "spin ", strlen("spin ")) == 0) {
         int32_t lMilliHz;
         long lSlope;
@@ -334,7 +381,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "[start|align|hold [deg [mV]]|step mV1 mV2|spin Hz [mV/Hz]|stop|clear|adc on/off|offset|cap]", motorDebugConsoleMotor
+    "motor", "start|align|hold [deg mV]|step mV mV|cur mA mA [Hz]|spin Hz|stop|clear|adc on/off|offset|cap", motorDebugConsoleMotor
 };
 #endif
 
