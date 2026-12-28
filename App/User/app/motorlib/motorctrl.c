@@ -11,7 +11,8 @@
 *             - JEOS reports back through sequence counters; only the main loop
 *               advances the matching "seen" copies.
 *             - The main loop publishes ADC offsets with IRQs masked.
-*             - JEOS owns the electrical zero and the ALIGN window.
+*             - JEOS owns the ALIGN window and its result. The electrical zero in
+*               use is a constant; ALIGN only checks it.
 * @author   : Stellan
 * @date     : 2026-12-16
 * @version  :
@@ -47,8 +48,8 @@ static volatile float gMotorCtrlHoldUdRequest;  /* Main writes before posting HO
 static float gMotorCtrlHoldUd;                  /* JEOS only: copied with HOLD, or the first STEP voltage */
 static volatile float gMotorCtrlStepUdRequest;  /* Main writes before posting VOLTAGE_STEP */
 static float gMotorCtrlStepUd;                  /* JEOS only: second STEP voltage */
-static volatile stMotorCtrlCurrentStep gMotorCtrlCurrentRequest;   /* Main writes before posting CURRENT_STEP */
-static stMotorCtrlCurrentStep gMotorCtrlCurrentStep;    /* JEOS only: copied when CURRENT_STEP is taken */
+static volatile stMotorCtrlCurrentStep gMotorCtrlCurrentRequest;   /* Main writes before posting CURRENT_STEP or IQ_STEP */
+static stMotorCtrlCurrentStep gMotorCtrlCurrentStep;    /* JEOS only: copied when either is taken */
 static stFocPiDq gMotorCtrlPi;                  /* JEOS only: cleared at every RUN entry */
 static uint32_t gMotorCtrlHoldTicks;            /* JEOS only: completed HOLD, STEP or ALIGN writes */
 static uint32_t gMotorCtrlChargeTicks;          /* JEOS only */
@@ -77,8 +78,8 @@ static uint32_t gMotorCtrlAlignSince;            /* DWT at the start of collecti
 static uint16_t gMotorCtrlAlignStartRaw;         /* Angle at the end of the +90 degree hold */
 static volatile int32_t gMotorCtrlAlignMove;     /* Counts moved since then, positive = with the vector */
 static uint32_t gMotorCtrlAlignLast;             /* Last AS5600 sequence consumed */
-static volatile float gMotorCtrlElecOffset;      /* Last successful alignment, rad in [0, 2*pi) */
-static volatile bool gMotorCtrlAlignValid;
+static volatile float gMotorCtrlAlignZero;       /* Zero measured by the last good ALIGN, rad in [0, 2*pi) */
+static volatile bool gMotorCtrlAlignValid;       /* At least one good ALIGN since boot */
 static volatile float gMotorCtrlOmegaE;         /* Single aligned word, sensor task writes, JEOS reads */
 static float gMotorCtrlSecondsPerCycle;
 static uint32_t gMotorCtrlMaxAgeCycles;
@@ -234,13 +235,10 @@ static void motorCtrlEstimateAngle(stMotorCtrlSample *sample, uint32_t now) {
         return;
     }
     sample->omegaE = gMotorCtrlOmegaE;
-    if (!gMotorCtrlAlignValid) {
-        return;
-    }
 
     /* Reduce the signed electrical phase modulo one encoder turn before scaling. */
     lPhase = (uint32_t)(MOTORCTRL_ENCODER_DIR * MOTORCTRL_POLE_PAIRS * (int32_t)lAngle.raw) & AS5600_ANGLE_MASK;
-    lTheta = (float)lPhase * (MOTORCTRL_TWO_PI / (float)AS5600_COUNTS_PER_REV) - gMotorCtrlElecOffset
+    lTheta = (float)lPhase * (MOTORCTRL_TWO_PI / (float)AS5600_COUNTS_PER_REV) - MOTORCTRL_ELEC_ZERO_RAD
              + sample->omegaE * ((float)lAge * gMotorCtrlSecondsPerCycle + MOTORCTRL_FILTER_DELAY_S);
 
     /* Remove whole turns in constant time, including reverse rotation. */
@@ -257,10 +255,11 @@ static void motorCtrlEstimateAngle(stMotorCtrlSample *sample, uint32_t now) {
 * @param  : sample This beat, with currents and thetaE filled in.
 * @return : None
 * @note   : JEOS only, every beat, before the state machine, so a trip records them.
-*           The angle belongs to the sampling instant. HOLD, both STEPs and ALIGN use the
-*           command angle: the vector acting now was written on the previous beat.
-*           Every other mode uses the rotor angle and reports zero without a valid
-*           one. The mode of the last startup request stays in effect in IDLE.
+*           The angle belongs to the sampling instant. HOLD, STEP, the id step and ALIGN
+*           use the command angle: the vector acting now was written on the previous
+*           beat. Every other mode, the iq step included, uses the rotor angle and
+*           reports zero without a valid one. The mode of the last startup request
+*           stays in effect in IDLE.
 **/
 static void motorCtrlMeasureDq(stMotorCtrlSample *sample) {
     const bool lCommandFrame = (gMotorCtrlStartup == eMOTORCTRL_REQUEST_HOLD) ||
@@ -305,7 +304,7 @@ static inline int32_t motorCtrlRawDelta(uint16_t to, uint16_t from) {
 }
 
 /**
-* @brief  : Slide the window by one new read; publish the zero once settled in the right place.
+* @brief  : Slide the window by one new read; publish the measured zero once settled in the right place.
 * @param  : raw Latest 12-bit mechanical angle.
 * @return : MOTORCTRL_OK when published, MOTORCTRL_ALIGN_PENDING while not settled,
 *           MOTORCTRL_ERR_ALIGN_MOVE if settled without following the vector.
@@ -355,7 +354,7 @@ static int8_t motorCtrlAlignPush(uint16_t raw) {
     if (lPhase < 0) {
         lPhase += lTurn;
     }
-    gMotorCtrlElecOffset = (float)lPhase * (MOTORCTRL_TWO_PI / (float)lTurn);
+    gMotorCtrlAlignZero = (float)lPhase * (MOTORCTRL_TWO_PI / (float)lTurn);
     gMotorCtrlAlignValid = true;
     return MOTORCTRL_OK;
 }
@@ -364,7 +363,7 @@ static int8_t motorCtrlAlignPush(uint16_t raw) {
 * @brief  : Turn off the output and queue the alignment result for the main loop.
 * @param  : result MOTORCTRL_OK or the reason for aborting.
 * @return : None
-* @note   : JEOS only. Failed attempts leave the last successful zero unchanged.
+* @note   : JEOS only. Failed attempts leave the last measured zero unchanged.
 **/
 static void motorCtrlFinishAlign(int8_t result) {
     motorCtrlEnter(eMOTORCTRL_IDLE);
@@ -471,17 +470,23 @@ static void motorCtrlVoltageStep(stMotorCtrlSample *sample) {
 }
 
 /**
-* @brief  : Regulate the d-axis current at theta = 0 to the first, then the second reference.
-* @param  : sample This beat, with currentDq measured at the same fixed angle.
+* @brief  : Regulate one current axis to the first, then the second reference, the other to zero.
+* @param  : sample This beat, with currentDq measured at the angle used here.
 * @return : None
-* @note   : JEOS only, in RUN. The first beat that uses the second reference triggers the
-*           capture: its sample at t = 0 precedes the step, and the voltage computed from
-*           it loads 25 us later. No feedforward: the rotor stands still. A failed PI
-*           trips with MOTORCTRL_FAULT_FOC.
+* @note   : JEOS only, in RUN. CURRENT_STEP drives id at theta = 0 and makes no torque.
+*           IQ_STEP drives iq at the rotor angle and makes torque: the rotor must be held,
+*           there is no overspeed protection yet. Without a valid angle it trips on the
+*           same beat with MOTORCTRL_FAULT_ENCODER.
+*           The first beat that uses the second reference triggers the capture: its
+*           sample at t = 0 precedes the step, and the voltage computed from it loads
+*           25 us later. No feedforward and no angle lead: the rotor stands still. A
+*           failed PI trips with MOTORCTRL_FAULT_FOC.
 **/
 static void motorCtrlCurrentStep(stMotorCtrlSample *sample) {
     const bool lSecond = gMotorCtrlHoldTicks >= MOTORCTRL_STEP_TICKS;
-    const stFocMathDq lRef = {lSecond ? gMotorCtrlCurrentStep.toA : gMotorCtrlCurrentStep.fromA, 0.0f};
+    const bool lIqStep = (gMotorCtrlStartup == eMOTORCTRL_REQUEST_IQ_STEP);
+    const float lAmp = lSecond ? gMotorCtrlCurrentStep.toA : gMotorCtrlCurrentStep.fromA;
+    const stFocMathDq lRef = {lIqStep ? 0.0f : lAmp, lIqStep ? lAmp : 0.0f};
     const stFocMathDq lFeedForward = {0.0f, 0.0f};
     stFocMathDq lVoltage;
 
@@ -489,11 +494,15 @@ static void motorCtrlCurrentStep(stMotorCtrlSample *sample) {
         motorCtrlEnter(eMOTORCTRL_IDLE);
         return;
     }
+    if (lIqStep && !sample->thetaEValid) {
+        motorCtrlTrip(MOTORCTRL_FAULT_ENCODER, sample);
+        return;
+    }
     if (focPiDqStep(&gMotorCtrlPi, &lRef, &sample->currentDq, &lFeedForward, MOTORCTRL_CURRENT_LIMIT_V, &lVoltage) != FOCPI_OK) {
         motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
         return;
     }
-    if (!motorCtrlApplyVector(sample, gMotorCtrlHoldTheta, lVoltage.d, lVoltage.q)) {
+    if (!motorCtrlApplyVector(sample, lIqStep ? sample->thetaE : gMotorCtrlHoldTheta, lVoltage.d, lVoltage.q)) {
         return;
     }
     if ((gMotorCtrlHoldTicks == MOTORCTRL_STEP_TICKS) && (motorScopeTriggerNow() != SCOPE_OK)) {
@@ -589,7 +598,7 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
     case eMOTORCTRL_IDLE:
         if ((lRequest == eMOTORCTRL_REQUEST_START) || (lRequest == eMOTORCTRL_REQUEST_HOLD) ||
             (lRequest == eMOTORCTRL_REQUEST_SPIN) || (lRequest == eMOTORCTRL_REQUEST_VOLTAGE_STEP) ||
-            (lRequest == eMOTORCTRL_REQUEST_CURRENT_STEP) ||
+            (lRequest == eMOTORCTRL_REQUEST_CURRENT_STEP) || (lRequest == eMOTORCTRL_REQUEST_IQ_STEP) ||
             (lRequest == eMOTORCTRL_REQUEST_ALIGN) || (lRequest == eMOTORCTRL_REQUEST_OFFSET)) {
             gMotorCtrlStartup = lRequest;
             if (lRequest == eMOTORCTRL_REQUEST_ALIGN) {
@@ -601,7 +610,7 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
                 gMotorCtrlHoldTheta = gMotorCtrlHoldThetaRequest;
                 gMotorCtrlHoldUd = gMotorCtrlHoldUdRequest;
                 gMotorCtrlStepUd = gMotorCtrlStepUdRequest;
-            } else if (lRequest == eMOTORCTRL_REQUEST_CURRENT_STEP) {
+            } else if ((lRequest == eMOTORCTRL_REQUEST_CURRENT_STEP) || (lRequest == eMOTORCTRL_REQUEST_IQ_STEP)) {
                 gMotorCtrlHoldTheta = gMotorCtrlHoldThetaRequest;
                 gMotorCtrlCurrentStep = gMotorCtrlCurrentRequest;
                 gMotorCtrlPi.d.kp = gMotorCtrlCurrentStep.kp;
@@ -635,7 +644,8 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
             motorCtrlAlign(sample);
         } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_VOLTAGE_STEP) {
             motorCtrlVoltageStep(sample);
-        } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_CURRENT_STEP) {
+        } else if ((gMotorCtrlStartup == eMOTORCTRL_REQUEST_CURRENT_STEP) ||
+                   (gMotorCtrlStartup == eMOTORCTRL_REQUEST_IQ_STEP)) {
             motorCtrlCurrentStep(sample);
         } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_SPIN) {
             motorCtrlSpin(sample);
@@ -815,7 +825,7 @@ int8_t motorCtrlStopSampling(void) {
 * @param  : stepUd Second voltage for VOLTAGE_STEP in V.
 * @param  : spinStep Signed target phase increment for SPIN.
 * @param  : spinSlope V/F slope for SPIN in V per unit of phase increment.
-* @param  : currentStep Arguments of CURRENT_STEP, NULL for every other request.
+* @param  : currentStep Arguments of CURRENT_STEP or IQ_STEP, NULL for every other request.
 * @return : MOTORCTRL_OK, MOTORCTRL_ERR_STATE or MOTORCTRL_ERR_ADC_START.
 * @note   : Publish parameters and request together. A refused request cannot
 *           change the angle, voltage or frequency of an accepted operation.
@@ -902,6 +912,30 @@ int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt) {
 }
 
 /**
+* @brief  : Turn the bandwidth into gains and post a current step.
+* @param  : request CURRENT_STEP or IQ_STEP.
+* @param  : fromMilliAmp First reference in mA, already checked.
+* @param  : toMilliAmp Second reference in mA, already checked.
+* @param  : bandwidthHz Current loop bandwidth in Hz, sets both gains.
+* @return : MOTORCTRL_ERR_BANDWIDTH or the startup request result.
+* @note   : Main loop only.
+**/
+static int8_t motorCtrlPostCurrentStep(eMotorCtrlRequest request, int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz) {
+    const float lOmegaC = MOTORCTRL_TWO_PI * (float)bandwidthHz;
+    const stMotorCtrlCurrentStep lStep = {
+        .fromA = (float)fromMilliAmp / (float)MOTORCTRL_MA_PER_A,
+        .toA = (float)toMilliAmp / (float)MOTORCTRL_MA_PER_A,
+        .kp = MOTORCTRL_MOTOR_LS_H * lOmegaC,
+        .kiTs = MOTORCTRL_MOTOR_RS_OHM * lOmegaC / (float)BSPPWM_PERIOD_HZ,
+    };
+
+    if ((bandwidthHz < MOTORCTRL_CURRENT_BW_MIN_HZ) || (bandwidthHz > MOTORCTRL_CURRENT_BW_MAX_HZ)) {
+        return MOTORCTRL_ERR_BANDWIDTH;
+    }
+    return motorCtrlPostStartup(request, 0.0f, 0.0f, 0.0f, 0, 0.0f, &lStep);
+}
+
+/**
 * @brief  : Post a closed-loop d-axis current step at theta = 0, through CALIB and CHARGE.
 * @param  : fromMilliAmp First reference in mA, 1 to MOTORCTRL_CURRENT_MAX_MA.
 * @param  : toMilliAmp Second reference in mA, same range, above or below the first.
@@ -912,22 +946,35 @@ int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt) {
 *           would turn it around. Align the rotor with a hold at 0 degrees first.
 **/
 int8_t motorCtrlRequestCurrentStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz) {
-    const float lOmegaC = MOTORCTRL_TWO_PI * (float)bandwidthHz;
-    const stMotorCtrlCurrentStep lStep = {
-        .fromA = (float)fromMilliAmp / (float)MOTORCTRL_MA_PER_A,
-        .toA = (float)toMilliAmp / (float)MOTORCTRL_MA_PER_A,
-        .kp = MOTORCTRL_MOTOR_LS_H * lOmegaC,
-        .kiTs = MOTORCTRL_MOTOR_RS_OHM * lOmegaC / (float)BSPPWM_PERIOD_HZ,
-    };
-
     if ((fromMilliAmp <= 0L) || (fromMilliAmp > MOTORCTRL_CURRENT_MAX_MA) ||
         (toMilliAmp <= 0L) || (toMilliAmp > MOTORCTRL_CURRENT_MAX_MA)) {
         return MOTORCTRL_ERR_CURRENT;
     }
-    if ((bandwidthHz < MOTORCTRL_CURRENT_BW_MIN_HZ) || (bandwidthHz > MOTORCTRL_CURRENT_BW_MAX_HZ)) {
-        return MOTORCTRL_ERR_BANDWIDTH;
+    return motorCtrlPostCurrentStep(eMOTORCTRL_REQUEST_CURRENT_STEP, fromMilliAmp, toMilliAmp, bandwidthHz);
+}
+
+/**
+* @brief  : Post a closed-loop q-axis current step at the rotor angle, with id = 0.
+* @param  : fromMilliAmp First reference in mA, within +-MOTORCTRL_IQ_MAX_MA.
+* @param  : toMilliAmp Second reference in mA, same range. The sign sets the torque direction.
+* @param  : bandwidthHz Current loop bandwidth in Hz, sets both gains.
+* @return : MOTORCTRL_ERR_CURRENT, MOTORCTRL_ERR_ENCODER, MOTORCTRL_ERR_BANDWIDTH or the
+*           startup request result.
+* @note   : Main loop only. This makes torque, so hold the rotor: released at 300 mA it
+*           passes 100 electrical Hz in 50 ms, and only the 2.5 V limit stops it there.
+*           JEOS checks the angle again on every beat.
+**/
+int8_t motorCtrlRequestIqStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz) {
+    stAs5600Sample lAngle;
+
+    if ((fromMilliAmp < -MOTORCTRL_IQ_MAX_MA) || (fromMilliAmp > MOTORCTRL_IQ_MAX_MA) ||
+        (toMilliAmp < -MOTORCTRL_IQ_MAX_MA) || (toMilliAmp > MOTORCTRL_IQ_MAX_MA)) {
+        return MOTORCTRL_ERR_CURRENT;
     }
-    return motorCtrlPostStartup(eMOTORCTRL_REQUEST_CURRENT_STEP, 0.0f, 0.0f, 0.0f, 0, 0.0f, &lStep);
+    if (!motorCtrlAlignRead(&lAngle)) {
+        return MOTORCTRL_ERR_ENCODER;
+    }
+    return motorCtrlPostCurrentStep(eMOTORCTRL_REQUEST_IQ_STEP, fromMilliAmp, toMilliAmp, bandwidthHz);
 }
 
 /**
@@ -1063,19 +1110,28 @@ void motorCtrlPrintAdcStats(void) {
 }
 
 /**
-* @brief  : Show the last successful electrical zero, independent of the ADC offsets.
-* @param  : offset Electrical offset in radians.
+* @brief  : Compare the zero measured by the last good ALIGN with the fixed one in use.
+* @param  : zero Measured electrical zero in radians.
 * @param  : valid True after at least one successful alignment since boot.
 * @return : None
 * @note   : Main loop only, after snapshotting both fields with JEOS masked.
 **/
-static void motorCtrlLogAlignment(float offset, bool valid) {
-    if (valid) {
-        LOG_I(gMotorCtrlTag, "align valid: electrical zero=%lu mdeg, dir=%ld, pole pairs=%ld",
-              (unsigned long)(offset * (MOTORCTRL_MDEG_PER_TURN / MOTORCTRL_TWO_PI) + 0.5f),
-              MOTORCTRL_ENCODER_DIR, MOTORCTRL_POLE_PAIRS);
-    } else {
-        LOG_I(gMotorCtrlTag, "align: no electrical zero");
+static void motorCtrlLogAlignment(float zero, bool valid) {
+    const long lTurn = (long)MOTORCTRL_MDEG_PER_TURN;
+    const long lZero = (long)(zero * (MOTORCTRL_MDEG_PER_TURN / MOTORCTRL_TWO_PI) + 0.5f);
+    long lDiff = lZero - MOTORCTRL_ELEC_ZERO_MDEG;
+
+    if (!valid) {
+        LOG_I(gMotorCtrlTag, "electrical zero %ld mdeg (fixed), no align check since boot", MOTORCTRL_ELEC_ZERO_MDEG);
+        return;
+    }
+    if (lDiff > (lTurn / 2L)) {
+        lDiff -= lTurn;
+    }
+    LOG_I(gMotorCtrlTag, "electrical zero %ld mdeg (fixed), align check %ld mdeg, difference %ld mdeg",
+          MOTORCTRL_ELEC_ZERO_MDEG, lZero, lDiff);
+    if ((lDiff > MOTORCTRL_ALIGN_DIFF_MDEG) || (lDiff < -MOTORCTRL_ALIGN_DIFF_MDEG)) {
+        LOG_W(gMotorCtrlTag, "align check: zero is off, check the motor and the magnet before motor iq");
     }
 }
 
@@ -1090,13 +1146,13 @@ void motorCtrlPrintState(void) {
     const uint32_t lPrimask = __get_PRIMASK();
     stMotorCtrlFault lFault;
     eMotorCtrlState lState;
-    float lElecOffset;
+    float lAlignZero;
     bool lAlignValid;
 
     __disable_irq();
     lState = gMotorCtrlState;
     lFault = gMotorCtrlLastFault;
-    lElecOffset = gMotorCtrlElecOffset;
+    lAlignZero = gMotorCtrlAlignZero;
     lAlignValid = gMotorCtrlAlignValid;
     __set_PRIMASK(lPrimask);
 
@@ -1106,7 +1162,7 @@ void motorCtrlPrintState(void) {
         LOG_I(gMotorCtrlTag, "state=%s fault=0x%02lX", lNames[lState],
               (unsigned long)((lState == eMOTORCTRL_FAULT) ? lFault.mask : 0U));
     }
-    motorCtrlLogAlignment(lElecOffset, lAlignValid);
+    motorCtrlLogAlignment(lAlignZero, lAlignValid);
     if (lFault.mask == 0U) {
         return;
     }
@@ -1169,7 +1225,7 @@ static void motorCtrlReportEvents(void) {
     uint32_t lAlignSeq;
     int8_t lAlignResult;
     int32_t lAlignMove;
-    float lElecOffset;
+    float lAlignZero;
 
     __disable_irq();
     lClearSeq = gMotorCtrlClearSeq;
@@ -1179,23 +1235,23 @@ static void motorCtrlReportEvents(void) {
     lAlignSeq = gMotorCtrlAlignSeq;
     lAlignResult = gMotorCtrlAlignResult;
     lAlignMove = gMotorCtrlAlignMove;
-    lElecOffset = gMotorCtrlElecOffset;
+    lAlignZero = gMotorCtrlAlignZero;
     __set_PRIMASK(lPrimask);
 
     if (lAlignSeq != gMotorCtrlSeenAlignSeq) {
         gMotorCtrlSeenAlignSeq = lAlignSeq;
         if (lAlignResult == MOTORCTRL_OK) {
-            motorCtrlLogAlignment(lElecOffset, true);
+            motorCtrlLogAlignment(lAlignZero, true);
             LOG_I(gMotorCtrlTag, "align: rotor moved %ld counts from +90 to 0 degrees", (long)lAlignMove);
         } else if (lAlignResult == MOTORCTRL_ERR_ALIGN_PREP) {
-            LOG_W(gMotorCtrlTag, "align startup timed out after %u ms, zero unchanged", MOTORCTRL_ALIGN_TIMEOUT_MS);
+            LOG_W(gMotorCtrlTag, "align startup timed out after %u ms", MOTORCTRL_ALIGN_TIMEOUT_MS);
         } else if (lAlignResult == MOTORCTRL_ERR_ALIGN_TIMEOUT) {
-            LOG_W(gMotorCtrlTag, "align timed out after %u ms, zero unchanged", MOTORCTRL_ALIGN_TIMEOUT_MS);
+            LOG_W(gMotorCtrlTag, "align timed out after %u ms", MOTORCTRL_ALIGN_TIMEOUT_MS);
         } else if (lAlignResult == MOTORCTRL_ERR_ALIGN_MOVE) {
-            LOG_W(gMotorCtrlTag, "align failed: rotor moved %ld counts, expected %ld to %ld, zero unchanged",
+            LOG_W(gMotorCtrlTag, "align failed: rotor moved %ld counts, expected %ld to %ld",
                   (long)lAlignMove, (long)MOTORCTRL_ALIGN_MOVE_MIN, (long)MOTORCTRL_ALIGN_MOVE_MAX);
         } else {
-            LOG_W(gMotorCtrlTag, "align aborted: AS5600 offline or stale, zero unchanged");
+            LOG_W(gMotorCtrlTag, "align aborted: AS5600 offline or stale");
         }
     }
     if (lClearSeq != gMotorCtrlSeenClearSeq) {

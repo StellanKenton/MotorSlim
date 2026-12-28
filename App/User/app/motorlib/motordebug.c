@@ -89,7 +89,7 @@ static int8_t motorDebugError(const char *command, int8_t result) {
         lReason = "voltage must be above 0 and within MOTORCTRL_HOLD_UD_MAX_MV (spin: at the target Hz), and a step must rise";
         break;
     case MOTORCTRL_ERR_CURRENT:
-        lReason = "both currents must be within 1 to MOTORCTRL_CURRENT_MAX_MA";
+        lReason = "cur: 1 to MOTORCTRL_CURRENT_MAX_MA, iq: +-MOTORCTRL_IQ_MAX_MA";
         break;
     case MOTORCTRL_ERR_BANDWIDTH:
         lReason = "bandwidth outside MOTORCTRL_CURRENT_BW_MIN_HZ to _MAX_HZ";
@@ -188,18 +188,22 @@ static bool motorDebugParseStep(const char *text, long *from, long *to) {
 }
 
 /**
-* @brief  : Parse "motor cur <mA1> <mA2> [Hz]".
-* @param  : text Text after "cur ".
+* @brief  : Parse the arguments of "motor cur" and "motor iq": <mA1> <mA2> [Hz].
+* @param  : text Text after the subcommand and one space.
+* @param  : allowNegative True to accept a minus sign on the two currents.
 * @param  : values First current, second current, bandwidth (default when omitted).
-* @return : True for two or three unsigned whole numbers separated by one space.
-* @note   : motorCtrlRequestCurrentStep() checks the ranges.
+* @return : True for two or three whole numbers separated by one space.
+* @note   : The motorCtrlRequest function checks the ranges.
 **/
-static bool motorDebugParseCurrent(const char *text, long values[MOTORDEBUG_CUR_ARGS]) {
+static bool motorDebugParseCurrent(const char *text, bool allowNegative, long values[MOTORDEBUG_CUR_ARGS]) {
     char *lEnd;
 
     values[MOTORDEBUG_CUR_ARGS - 1U] = MOTORCTRL_CURRENT_BW_HZ;
     for (uint32_t lIndex = 0U; lIndex < MOTORDEBUG_CUR_ARGS; lIndex++) {
-        if ((*text < '0') || (*text > '9')) {
+        const bool lCurrent = lIndex < (MOTORDEBUG_CUR_ARGS - 1U);
+        const char *lDigit = (allowNegative && lCurrent && (*text == '-')) ? &text[1] : text;
+
+        if ((*lDigit < '0') || (*lDigit > '9')) {
             return false;
         }
         values[lIndex] = strtol(text, &lEnd, MOTORDEBUG_DECIMAL_BASE);
@@ -321,17 +325,19 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
         }
         return motorDebugShowResult(arguments, lResult);
     }
-    if (strncmp(arguments, "cur ", strlen("cur ")) == 0) {
+    if ((strncmp(arguments, "cur ", strlen("cur ")) == 0) || (strncmp(arguments, "iq ", strlen("iq ")) == 0)) {
+        const bool lIq = (arguments[0] == 'i');
         long lValues[MOTORDEBUG_CUR_ARGS];
         int8_t lResult;
 
-        if (!motorDebugParseCurrent(&arguments[strlen("cur ")], lValues)) {
+        if (!motorDebugParseCurrent(&arguments[lIq ? strlen("iq ") : strlen("cur ")], lIq, lValues)) {
             return CONSOLE_STATUS_INVALID_ARGUMENT;
         }
-        lResult = motorCtrlRequestCurrentStep((int32_t)lValues[0], (int32_t)lValues[1], (int32_t)lValues[2]);
+        lResult = lIq ? motorCtrlRequestIqStep((int32_t)lValues[0], (int32_t)lValues[1], (int32_t)lValues[2])
+                      : motorCtrlRequestCurrentStep((int32_t)lValues[0], (int32_t)lValues[1], (int32_t)lValues[2]);
         if (lResult == MOTORCTRL_OK) {
-            LOG_I(gMotorDebugTag, "current step requested: id %ld -> %ld mA at %ld Hz, %lu beats each, capture on the step",
-                  lValues[0], lValues[1], lValues[2], (unsigned long)MOTORCTRL_STEP_TICKS);
+            LOG_I(gMotorDebugTag, "%s step requested: %ld -> %ld mA at %ld Hz, %lu beats each, capture on the step",
+                  lIq ? "iq" : "id", lValues[0], lValues[1], lValues[2], (unsigned long)MOTORCTRL_STEP_TICKS);
         }
         return motorDebugShowResult(arguments, lResult);
     }
@@ -381,7 +387,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "start|align|hold [deg mV]|step mV mV|cur mA mA [Hz]|spin Hz|stop|clear|adc on/off|offset|cap", motorDebugConsoleMotor
+    "motor", "start|align|hold deg mV|step mV mV|cur/iq mA mA Hz|spin Hz|stop|clear|adc on/off|offset|cap", motorDebugConsoleMotor
 };
 #endif
 

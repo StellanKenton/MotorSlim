@@ -42,10 +42,15 @@
 #define MOTORCTRL_ERR_ALIGN_PREP      (-25)     /* Startup timed out before alignment */
 #define MOTORCTRL_ALIGN_PENDING       0         /* Window not settled yet, internal */
 #define MOTORCTRL_ERR_ALIGN_MOVE      (-26)     /* Rotor did not follow the vector from +90 to 0 degrees */
-#define MOTORCTRL_ERR_CURRENT         (-27)     /* Current reference outside 1 to MOTORCTRL_CURRENT_MAX_MA */
+#define MOTORCTRL_ERR_CURRENT         (-27)     /* Outside 1 to MOTORCTRL_CURRENT_MAX_MA (id) or +-MOTORCTRL_IQ_MAX_MA (iq) */
 #define MOTORCTRL_ERR_BANDWIDTH       (-28)     /* Outside MOTORCTRL_CURRENT_BW_MIN_HZ to _MAX_HZ */
 
-/* M1 with AS5600 DIR low. Electrical zero is stored in RAM, in radians. */
+/* M1 with AS5600 DIR low. The zero is fixed: spinning at +50 and -50 Hz gave 9.1 degrees
+   on two days (2026-12-23 and 12-28), while a single ALIGN was off by up to 4.5. It
+   belongs to this motor and its magnet; measure it again after changing either. */
+#define MOTORCTRL_ELEC_ZERO_MDEG      9100L
+#define MOTORCTRL_ELEC_ZERO_RAD       ((float)MOTORCTRL_ELEC_ZERO_MDEG * (MOTORCTRL_TWO_PI / MOTORCTRL_MDEG_PER_TURN))
+#define MOTORCTRL_ALIGN_DIFF_MDEG     10000L    /* ALIGN warns beyond this distance from the fixed zero */
 #define MOTORCTRL_POLE_PAIRS          7L
 #define MOTORCTRL_ENCODER_DIR         (-1L)
 #define MOTORCTRL_ALIGN_UD_MV         2000L
@@ -84,6 +89,7 @@
 /* Same bound as HOLD: a wrong PI at standstill ends at 0.9 A, below the 1.8 A trip. */
 #define MOTORCTRL_CURRENT_LIMIT_V     ((float)MOTORCTRL_HOLD_UD_MAX_MV / (float)MOTORCTRL_MV_PER_V)
 #define MOTORCTRL_CURRENT_MAX_MA      500L      /* 100 -> 500 mA at 1 kHz needs 2.3 V, below the limit */
+#define MOTORCTRL_IQ_MAX_MA           300L      /* 11 mNm, a hand can hold the rotor against it */
 #define MOTORCTRL_CURRENT_BW_HZ       500L      /* Default bandwidth */
 #define MOTORCTRL_CURRENT_BW_MIN_HZ   100L
 #define MOTORCTRL_CURRENT_BW_MAX_HZ   2000L     /* 12 % overshoot in simulation from the 50 us delay */
@@ -102,6 +108,7 @@
 #define MOTORCTRL_FAULT_OV            (1U << 4U)
 #define MOTORCTRL_FAULT_STATE         (1U << 5U)    /* Invalid control state */
 #define MOTORCTRL_FAULT_FOC           (1U << 6U)    /* Voltage command calculation failed */
+#define MOTORCTRL_FAULT_ENCODER       (1U << 7U)    /* No valid rotor angle while the loop needs it */
 #define MOTORCTRL_FAULT_OC_MASK       (MOTORCTRL_FAULT_OC_U | MOTORCTRL_FAULT_OC_V | MOTORCTRL_FAULT_OC_W)
 
 typedef enum {
@@ -119,7 +126,8 @@ typedef enum {
     eMOTORCTRL_REQUEST_HOLD,
     eMOTORCTRL_REQUEST_SPIN,
     eMOTORCTRL_REQUEST_VOLTAGE_STEP,
-    eMOTORCTRL_REQUEST_CURRENT_STEP,
+    eMOTORCTRL_REQUEST_CURRENT_STEP,    /* id step at theta = 0 */
+    eMOTORCTRL_REQUEST_IQ_STEP,         /* iq step at the rotor angle */
     eMOTORCTRL_REQUEST_STOP,
     eMOTORCTRL_REQUEST_CLEAR,
     eMOTORCTRL_REQUEST_ALIGN
@@ -136,7 +144,7 @@ typedef struct {
     stFocMathDq currentDq;  /* id and iq in A, see motorCtrlMeasureDq() for the frame */
     float thetaE;           /* Rotor electrical angle in [0, 2*pi), rad */
     float omegaE;           /* Signed electrical speed in rad/s, zero if stale or offline */
-    bool thetaEValid;       /* Fresh encoder sample and a calibrated zero */
+    bool thetaEValid;       /* Fresh encoder sample */
     bool currentValid;      /* Currents use the published offset */
 } stMotorCtrlSample;
 
@@ -146,10 +154,12 @@ typedef struct {
     int8_t captureResult;
 } stMotorCtrlFault;
 
-/* Arguments of CURRENT_STEP. The gains apply to both axes: Ld = Lq on M1. */
+/* Arguments of CURRENT_STEP (d axis) and IQ_STEP (q axis), the other axis is kept at
+   zero. The gains apply to both axes and use the L measured on the d axis. The q steps
+   fit a larger L (0.9 to 1.1 mH, not measured directly), overshoot stays below 3 %. */
 typedef struct {
-    float fromA;            /* First d-axis reference in A */
-    float toA;              /* Second d-axis reference in A */
+    float fromA;            /* First reference in A */
+    float toA;              /* Second reference in A */
     float kp;               /* V/A */
     float kiTs;             /* V/A per beat */
 } stMotorCtrlCurrentStep;
@@ -171,6 +181,7 @@ int8_t motorCtrlRequestAlign(void);
 int8_t motorCtrlRequestHold(float thetaRad, int32_t udMilliVolt);
 int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt);
 int8_t motorCtrlRequestCurrentStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz);
+int8_t motorCtrlRequestIqStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz);
 int8_t motorCtrlRequestSpin(int32_t targetMilliHz, int32_t milliVoltPerHz);  /* Signed electrical frequency */
 int8_t motorCtrlRequestStop(void);
 int8_t motorCtrlRequestClear(void);
