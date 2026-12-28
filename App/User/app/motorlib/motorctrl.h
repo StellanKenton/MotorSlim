@@ -42,7 +42,7 @@
 #define MOTORCTRL_ERR_ALIGN_PREP      (-25)     /* Startup timed out before alignment */
 #define MOTORCTRL_ALIGN_PENDING       0         /* Window not settled yet, internal */
 #define MOTORCTRL_ERR_ALIGN_MOVE      (-26)     /* Rotor did not follow the vector from +90 to 0 degrees */
-#define MOTORCTRL_ERR_CURRENT         (-27)     /* Outside 1 to MOTORCTRL_CURRENT_MAX_MA (id) or +-MOTORCTRL_IQ_MAX_MA (iq) */
+#define MOTORCTRL_ERR_CURRENT         (-27)     /* Outside the range of cur, iq or torque, see MOTORCTRL_*_MAX_MA */
 #define MOTORCTRL_ERR_BANDWIDTH       (-28)     /* Outside MOTORCTRL_CURRENT_BW_MIN_HZ to _MAX_HZ */
 
 /* M1 with AS5600 DIR low. The zero is fixed: spinning at +50 and -50 Hz gave 9.1 degrees
@@ -90,6 +90,10 @@
 #define MOTORCTRL_CURRENT_LIMIT_V     ((float)MOTORCTRL_HOLD_UD_MAX_MV / (float)MOTORCTRL_MV_PER_V)
 #define MOTORCTRL_CURRENT_MAX_MA      500L      /* 100 -> 500 mA at 1 kHz needs 2.3 V, below the limit */
 #define MOTORCTRL_IQ_MAX_MA           300L      /* 11 mNm, a hand can hold the rotor against it */
+/* TORQUE: the rotor turns freely. Measured on M1 from standstill: 100 mA reaches the
+   overspeed trip in 0.13 s, 50 mA in 0.39 s; friction takes about 28 mA. */
+#define MOTORCTRL_TORQUE_MAX_MA       100L
+#define MOTORCTRL_TORQUE_SECONDS      10U       /* Then RUN returns to IDLE by itself */
 #define MOTORCTRL_CURRENT_BW_HZ       500L      /* Default bandwidth */
 #define MOTORCTRL_CURRENT_BW_MIN_HZ   100L
 #define MOTORCTRL_CURRENT_BW_MAX_HZ   2000L     /* 12 % overshoot in simulation from the 50 us delay */
@@ -109,6 +113,7 @@
 #define MOTORCTRL_FAULT_STATE         (1U << 5U)    /* Invalid control state */
 #define MOTORCTRL_FAULT_FOC           (1U << 6U)    /* Voltage command calculation failed */
 #define MOTORCTRL_FAULT_ENCODER       (1U << 7U)    /* No valid rotor angle while the loop needs it */
+#define MOTORCTRL_FAULT_OVERSPEED     (1U << 8U)    /* Rotor faster than MOTORPROTECT_OVERSPEED_HZ */
 #define MOTORCTRL_FAULT_OC_MASK       (MOTORCTRL_FAULT_OC_U | MOTORCTRL_FAULT_OC_V | MOTORCTRL_FAULT_OC_W)
 
 typedef enum {
@@ -128,6 +133,7 @@ typedef enum {
     eMOTORCTRL_REQUEST_VOLTAGE_STEP,
     eMOTORCTRL_REQUEST_CURRENT_STEP,    /* id step at theta = 0 */
     eMOTORCTRL_REQUEST_IQ_STEP,         /* iq step at the rotor angle */
+    eMOTORCTRL_REQUEST_TORQUE,          /* Constant iq at the rotor angle */
     eMOTORCTRL_REQUEST_STOP,
     eMOTORCTRL_REQUEST_CLEAR,
     eMOTORCTRL_REQUEST_ALIGN
@@ -154,8 +160,8 @@ typedef struct {
     int8_t captureResult;
 } stMotorCtrlFault;
 
-/* Arguments of CURRENT_STEP (d axis) and IQ_STEP (q axis), the other axis is kept at
-   zero. The gains apply to both axes and use the L measured on the d axis. The q steps
+/* Arguments of CURRENT_STEP (d axis), IQ_STEP and TORQUE (q axis, TORQUE uses only
+   fromA), the other axis is kept at zero. The gains apply to both axes and use the L measured on the d axis. The q steps
    fit a larger L (0.9 to 1.1 mH, not measured directly), overshoot stays below 3 %. */
 typedef struct {
     float fromA;            /* First reference in A */
@@ -182,6 +188,7 @@ int8_t motorCtrlRequestHold(float thetaRad, int32_t udMilliVolt);
 int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt);
 int8_t motorCtrlRequestCurrentStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz);
 int8_t motorCtrlRequestIqStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz);
+int8_t motorCtrlRequestTorque(int32_t milliAmp, int32_t bandwidthHz);
 int8_t motorCtrlRequestSpin(int32_t targetMilliHz, int32_t milliVoltPerHz);  /* Signed electrical frequency */
 int8_t motorCtrlRequestStop(void);
 int8_t motorCtrlRequestClear(void);

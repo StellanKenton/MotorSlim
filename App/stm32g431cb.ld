@@ -51,6 +51,8 @@ SECTIONS
         *(.text.motorCtrlStep .text.motorCtrlStep.*)
         *(.text.motorCtrlSpin .text.motorCtrlSpin.*)
         *(.text.motorCtrlCurrentStep .text.motorCtrlCurrentStep.*)
+        *(.text.motorCtrlTorque .text.motorCtrlTorque.*)
+        *(.text.motorCtrlRegulate .text.motorCtrlRegulate.*)
         *(.text.motorCtrlApplyVector .text.motorCtrlApplyVector.*)
         *(.text.motorCtrlEnter .text.motorCtrlEnter.*)
         *(.text.motorCtrlTrip .text.motorCtrlTrip.*)

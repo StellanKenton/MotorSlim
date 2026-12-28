@@ -48,10 +48,10 @@ static volatile float gMotorCtrlHoldUdRequest;  /* Main writes before posting HO
 static float gMotorCtrlHoldUd;                  /* JEOS only: copied with HOLD, or the first STEP voltage */
 static volatile float gMotorCtrlStepUdRequest;  /* Main writes before posting VOLTAGE_STEP */
 static float gMotorCtrlStepUd;                  /* JEOS only: second STEP voltage */
-static volatile stMotorCtrlCurrentStep gMotorCtrlCurrentRequest;   /* Main writes before posting CURRENT_STEP or IQ_STEP */
-static stMotorCtrlCurrentStep gMotorCtrlCurrentStep;    /* JEOS only: copied when either is taken */
+static volatile stMotorCtrlCurrentStep gMotorCtrlCurrentRequest;   /* Main writes before posting CURRENT_STEP, IQ_STEP or TORQUE */
+static stMotorCtrlCurrentStep gMotorCtrlCurrentStep;    /* JEOS only: copied when one of them is taken */
 static stFocPiDq gMotorCtrlPi;                  /* JEOS only: cleared at every RUN entry */
-static uint32_t gMotorCtrlHoldTicks;            /* JEOS only: completed HOLD, STEP or ALIGN writes */
+static uint32_t gMotorCtrlHoldTicks;            /* JEOS only: completed HOLD, STEP, TORQUE or ALIGN writes */
 static uint32_t gMotorCtrlChargeTicks;          /* JEOS only */
 static float gMotorCtrlAppliedTheta;            /* JEOS only: angle of the last vector written to CCR */
 
@@ -470,25 +470,42 @@ static void motorCtrlVoltageStep(stMotorCtrlSample *sample) {
 }
 
 /**
+* @brief  : Run both current axes for one beat and write the resulting vector.
+* @param  : sample This beat, with currentDq measured at theta.
+* @param  : theta Angle of the d axis in rad.
+* @param  : ref Current references in A.
+* @return : True after writing the duties, false after a trip with MOTORCTRL_FAULT_FOC.
+* @note   : JEOS only, in RUN. No feedforward and no angle lead yet: at 100 electrical Hz
+*           the integrator carries 2.2 V of back-EMF and the vector lags by 1.8 degrees.
+**/
+static bool motorCtrlRegulate(stMotorCtrlSample *sample, float theta, const stFocMathDq *ref) {
+    const stFocMathDq lFeedForward = {0.0f, 0.0f};
+    stFocMathDq lVoltage;
+
+    if (focPiDqStep(&gMotorCtrlPi, ref, &sample->currentDq, &lFeedForward, MOTORCTRL_CURRENT_LIMIT_V, &lVoltage) != FOCPI_OK) {
+        motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
+        return false;
+    }
+    return motorCtrlApplyVector(sample, theta, lVoltage.d, lVoltage.q);
+}
+
+/**
 * @brief  : Regulate one current axis to the first, then the second reference, the other to zero.
 * @param  : sample This beat, with currentDq measured at the angle used here.
 * @return : None
 * @note   : JEOS only, in RUN. CURRENT_STEP drives id at theta = 0 and makes no torque.
-*           IQ_STEP drives iq at the rotor angle and makes torque: the rotor must be held,
-*           there is no overspeed protection yet. Without a valid angle it trips on the
-*           same beat with MOTORCTRL_FAULT_ENCODER.
+*           IQ_STEP drives iq at the rotor angle and makes torque: hold the rotor, a
+*           released one ends in an overspeed trip. Without a valid angle it trips on
+*           the same beat with MOTORCTRL_FAULT_ENCODER.
 *           The first beat that uses the second reference triggers the capture: its
 *           sample at t = 0 precedes the step, and the voltage computed from it loads
-*           25 us later. No feedforward and no angle lead: the rotor stands still. A
-*           failed PI trips with MOTORCTRL_FAULT_FOC.
+*           25 us later.
 **/
 static void motorCtrlCurrentStep(stMotorCtrlSample *sample) {
     const bool lSecond = gMotorCtrlHoldTicks >= MOTORCTRL_STEP_TICKS;
     const bool lIqStep = (gMotorCtrlStartup == eMOTORCTRL_REQUEST_IQ_STEP);
     const float lAmp = lSecond ? gMotorCtrlCurrentStep.toA : gMotorCtrlCurrentStep.fromA;
     const stFocMathDq lRef = {lIqStep ? 0.0f : lAmp, lIqStep ? lAmp : 0.0f};
-    const stFocMathDq lFeedForward = {0.0f, 0.0f};
-    stFocMathDq lVoltage;
 
     if (gMotorCtrlHoldTicks >= (2U * MOTORCTRL_STEP_TICKS)) {
         motorCtrlEnter(eMOTORCTRL_IDLE);
@@ -498,17 +515,38 @@ static void motorCtrlCurrentStep(stMotorCtrlSample *sample) {
         motorCtrlTrip(MOTORCTRL_FAULT_ENCODER, sample);
         return;
     }
-    if (focPiDqStep(&gMotorCtrlPi, &lRef, &sample->currentDq, &lFeedForward, MOTORCTRL_CURRENT_LIMIT_V, &lVoltage) != FOCPI_OK) {
-        motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
-        return;
-    }
-    if (!motorCtrlApplyVector(sample, lIqStep ? sample->thetaE : gMotorCtrlHoldTheta, lVoltage.d, lVoltage.q)) {
+    if (!motorCtrlRegulate(sample, lIqStep ? sample->thetaE : gMotorCtrlHoldTheta, &lRef)) {
         return;
     }
     if ((gMotorCtrlHoldTicks == MOTORCTRL_STEP_TICKS) && (motorScopeTriggerNow() != SCOPE_OK)) {
         gMotorCtrlHoldCaptureMisses++;
     }
     gMotorCtrlHoldTicks++;
+}
+
+/**
+* @brief  : Keep iq constant at the rotor angle, id at zero, for at most MOTORCTRL_TORQUE_SECONDS.
+* @param  : sample This beat, with currentDq measured at the rotor angle.
+* @return : None
+* @note   : JEOS only, in RUN. A free rotor accelerates until the overspeed trip, which
+*           motorCtrlStep() checks before this runs. Without a valid angle it trips on the
+*           same beat with MOTORCTRL_FAULT_ENCODER: the speed reads zero then, so the
+*           overspeed check would miss it. No capture here, so a trip finds the scope free.
+**/
+static void motorCtrlTorque(stMotorCtrlSample *sample) {
+    const stFocMathDq lRef = {0.0f, gMotorCtrlCurrentStep.fromA};
+
+    if (gMotorCtrlHoldTicks >= (MOTORCTRL_TORQUE_SECONDS * BSPPWM_PERIOD_HZ)) {
+        motorCtrlEnter(eMOTORCTRL_IDLE);
+        return;
+    }
+    if (!sample->thetaEValid) {
+        motorCtrlTrip(MOTORCTRL_FAULT_ENCODER, sample);
+        return;
+    }
+    if (motorCtrlRegulate(sample, sample->thetaE, &lRef)) {
+        gMotorCtrlHoldTicks++;
+    }
 }
 
 /**
@@ -599,7 +637,8 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
         if ((lRequest == eMOTORCTRL_REQUEST_START) || (lRequest == eMOTORCTRL_REQUEST_HOLD) ||
             (lRequest == eMOTORCTRL_REQUEST_SPIN) || (lRequest == eMOTORCTRL_REQUEST_VOLTAGE_STEP) ||
             (lRequest == eMOTORCTRL_REQUEST_CURRENT_STEP) || (lRequest == eMOTORCTRL_REQUEST_IQ_STEP) ||
-            (lRequest == eMOTORCTRL_REQUEST_ALIGN) || (lRequest == eMOTORCTRL_REQUEST_OFFSET)) {
+            (lRequest == eMOTORCTRL_REQUEST_TORQUE) || (lRequest == eMOTORCTRL_REQUEST_ALIGN) ||
+            (lRequest == eMOTORCTRL_REQUEST_OFFSET)) {
             gMotorCtrlStartup = lRequest;
             if (lRequest == eMOTORCTRL_REQUEST_ALIGN) {
                 gMotorCtrlAlignPrepMs = bspTickGetMs();
@@ -610,7 +649,8 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
                 gMotorCtrlHoldTheta = gMotorCtrlHoldThetaRequest;
                 gMotorCtrlHoldUd = gMotorCtrlHoldUdRequest;
                 gMotorCtrlStepUd = gMotorCtrlStepUdRequest;
-            } else if ((lRequest == eMOTORCTRL_REQUEST_CURRENT_STEP) || (lRequest == eMOTORCTRL_REQUEST_IQ_STEP)) {
+            } else if ((lRequest == eMOTORCTRL_REQUEST_CURRENT_STEP) || (lRequest == eMOTORCTRL_REQUEST_IQ_STEP) ||
+                       (lRequest == eMOTORCTRL_REQUEST_TORQUE)) {
                 gMotorCtrlHoldTheta = gMotorCtrlHoldThetaRequest;
                 gMotorCtrlCurrentStep = gMotorCtrlCurrentRequest;
                 gMotorCtrlPi.d.kp = gMotorCtrlCurrentStep.kp;
@@ -621,8 +661,9 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
         }
         break;
     case eMOTORCTRL_CALIB:
-        /* Need a sample with the new offset. Startup also needs an in-range bus:
-           UV does not trip with MOE off, so a low bus waits here without MOE. */
+        /* Need a sample with the new offset. Startup also needs every limit in range:
+           UV and overspeed do not trip with MOE off, so a low bus or a rotor still
+           coasting too fast waits here without MOE. */
         if (gMotorCtrlOffsetPublished && sample->currentValid &&
             ((gMotorCtrlStartup == eMOTORCTRL_REQUEST_OFFSET) || (lLimits == 0U))) {
             motorCtrlEnter((gMotorCtrlStartup == eMOTORCTRL_REQUEST_OFFSET) ? eMOTORCTRL_IDLE : eMOTORCTRL_CHARGE);
@@ -647,6 +688,8 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
         } else if ((gMotorCtrlStartup == eMOTORCTRL_REQUEST_CURRENT_STEP) ||
                    (gMotorCtrlStartup == eMOTORCTRL_REQUEST_IQ_STEP)) {
             motorCtrlCurrentStep(sample);
+        } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_TORQUE) {
+            motorCtrlTorque(sample);
         } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_SPIN) {
             motorCtrlSpin(sample);
         } else if (gMotorCtrlStartup != eMOTORCTRL_REQUEST_START) {
@@ -825,7 +868,7 @@ int8_t motorCtrlStopSampling(void) {
 * @param  : stepUd Second voltage for VOLTAGE_STEP in V.
 * @param  : spinStep Signed target phase increment for SPIN.
 * @param  : spinSlope V/F slope for SPIN in V per unit of phase increment.
-* @param  : currentStep Arguments of CURRENT_STEP or IQ_STEP, NULL for every other request.
+* @param  : currentStep Arguments of CURRENT_STEP, IQ_STEP or TORQUE, NULL for every other request.
 * @return : MOTORCTRL_OK, MOTORCTRL_ERR_STATE or MOTORCTRL_ERR_ADC_START.
 * @note   : Publish parameters and request together. A refused request cannot
 *           change the angle, voltage or frequency of an accepted operation.
@@ -912,8 +955,8 @@ int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt) {
 }
 
 /**
-* @brief  : Turn the bandwidth into gains and post a current step.
-* @param  : request CURRENT_STEP or IQ_STEP.
+* @brief  : Turn the bandwidth into gains and post a current step or a constant torque.
+* @param  : request CURRENT_STEP, IQ_STEP or TORQUE.
 * @param  : fromMilliAmp First reference in mA, already checked.
 * @param  : toMilliAmp Second reference in mA, already checked.
 * @param  : bandwidthHz Current loop bandwidth in Hz, sets both gains.
@@ -961,8 +1004,8 @@ int8_t motorCtrlRequestCurrentStep(int32_t fromMilliAmp, int32_t toMilliAmp, int
 * @return : MOTORCTRL_ERR_CURRENT, MOTORCTRL_ERR_ENCODER, MOTORCTRL_ERR_BANDWIDTH or the
 *           startup request result.
 * @note   : Main loop only. This makes torque, so hold the rotor: released at 300 mA it
-*           passes 100 electrical Hz in 50 ms, and only the 2.5 V limit stops it there.
-*           JEOS checks the angle again on every beat.
+*           reaches the overspeed trip in about 50 ms. JEOS checks the angle again on
+*           every beat.
 **/
 int8_t motorCtrlRequestIqStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz) {
     stAs5600Sample lAngle;
@@ -975,6 +1018,27 @@ int8_t motorCtrlRequestIqStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t 
         return MOTORCTRL_ERR_ENCODER;
     }
     return motorCtrlPostCurrentStep(eMOTORCTRL_REQUEST_IQ_STEP, fromMilliAmp, toMilliAmp, bandwidthHz);
+}
+
+/**
+* @brief  : Post a constant iq at the rotor angle with id = 0, through CALIB and CHARGE.
+* @param  : milliAmp Current in mA, within +-MOTORCTRL_TORQUE_MAX_MA. The sign sets the
+*           torque direction; 0 lets the rotor turn freely with the loop closed.
+* @param  : bandwidthHz Current loop bandwidth in Hz, sets both gains.
+* @return : MOTORCTRL_ERR_CURRENT, MOTORCTRL_ERR_ENCODER, MOTORCTRL_ERR_BANDWIDTH or the
+*           startup request result.
+* @note   : Main loop only. Ends with STOP, any trip or after MOTORCTRL_TORQUE_SECONDS.
+**/
+int8_t motorCtrlRequestTorque(int32_t milliAmp, int32_t bandwidthHz) {
+    stAs5600Sample lAngle;
+
+    if ((milliAmp < -MOTORCTRL_TORQUE_MAX_MA) || (milliAmp > MOTORCTRL_TORQUE_MAX_MA)) {
+        return MOTORCTRL_ERR_CURRENT;
+    }
+    if (!motorCtrlAlignRead(&lAngle)) {
+        return MOTORCTRL_ERR_ENCODER;
+    }
+    return motorCtrlPostCurrentStep(eMOTORCTRL_REQUEST_TORQUE, milliAmp, milliAmp, bandwidthHz);
 }
 
 /**
@@ -1179,6 +1243,11 @@ void motorCtrlPrintState(void) {
               (unsigned int)lFault.sample.raw.u, (unsigned int)lFault.sample.raw.v,
               (unsigned int)lFault.sample.raw.w);
     }
+    if ((lFault.mask & MOTORCTRL_FAULT_OVERSPEED) != 0U) {
+        LOG_I(gMotorCtrlTag, "trip speed %ld electrical mHz, limit %ld",
+              (long)(lFault.sample.omegaE * ((float)MOTORCTRL_MILLIHZ_PER_HZ / MOTORCTRL_TWO_PI)),
+              (long)(MOTORPROTECT_OVERSPEED_HZ * (float)MOTORCTRL_MILLIHZ_PER_HZ));
+    }
 }
 
 /**
@@ -1206,6 +1275,9 @@ static void motorCtrlLogClear(uint32_t mask) {
 
         LOG_W(gMotorCtrlTag, "clear rejected: VBUS %c %lu.%03lu V", lLow ? '<' : '>',
               lMv / MOTORCTRL_MV_PER_V, lMv % MOTORCTRL_MV_PER_V);
+    }
+    if ((mask & MOTORCTRL_FAULT_OVERSPEED) != 0U) {
+        LOG_W(gMotorCtrlTag, "clear rejected: rotor still above %lu electrical Hz", (unsigned long)MOTORPROTECT_OVERSPEED_HZ);
     }
 }
 

@@ -89,7 +89,7 @@ static int8_t motorDebugError(const char *command, int8_t result) {
         lReason = "voltage must be above 0 and within MOTORCTRL_HOLD_UD_MAX_MV (spin: at the target Hz), and a step must rise";
         break;
     case MOTORCTRL_ERR_CURRENT:
-        lReason = "cur: 1 to MOTORCTRL_CURRENT_MAX_MA, iq: +-MOTORCTRL_IQ_MAX_MA";
+        lReason = "cur: 1 to CURRENT_MAX_MA, iq: +-IQ_MAX_MA, torque: +-TORQUE_MAX_MA";
         break;
     case MOTORCTRL_ERR_BANDWIDTH:
         lReason = "bandwidth outside MOTORCTRL_CURRENT_BW_MIN_HZ to _MAX_HZ";
@@ -188,19 +188,20 @@ static bool motorDebugParseStep(const char *text, long *from, long *to) {
 }
 
 /**
-* @brief  : Parse the arguments of "motor cur" and "motor iq": <mA1> <mA2> [Hz].
+* @brief  : Parse whole currents and an optional bandwidth: "<mA> [Hz]" or "<mA1> <mA2> [Hz]".
 * @param  : text Text after the subcommand and one space.
-* @param  : allowNegative True to accept a minus sign on the two currents.
-* @param  : values First current, second current, bandwidth (default when omitted).
-* @return : True for two or three whole numbers separated by one space.
+* @param  : allowNegative True to accept a minus sign on the currents.
+* @param  : values Currents, then the bandwidth (default when omitted).
+* @param  : count Entries in values, one more than the number of currents.
+* @return : True for all currents, with or without the bandwidth, separated by one space.
 * @note   : The motorCtrlRequest function checks the ranges.
 **/
-static bool motorDebugParseCurrent(const char *text, bool allowNegative, long values[MOTORDEBUG_CUR_ARGS]) {
+static bool motorDebugParseCurrent(const char *text, bool allowNegative, long *values, uint32_t count) {
     char *lEnd;
 
-    values[MOTORDEBUG_CUR_ARGS - 1U] = MOTORCTRL_CURRENT_BW_HZ;
-    for (uint32_t lIndex = 0U; lIndex < MOTORDEBUG_CUR_ARGS; lIndex++) {
-        const bool lCurrent = lIndex < (MOTORDEBUG_CUR_ARGS - 1U);
+    values[count - 1U] = MOTORCTRL_CURRENT_BW_HZ;
+    for (uint32_t lIndex = 0U; lIndex < count; lIndex++) {
+        const bool lCurrent = lIndex < (count - 1U);
         const char *lDigit = (allowNegative && lCurrent && (*text == '-')) ? &text[1] : text;
 
         if ((*lDigit < '0') || (*lDigit > '9')) {
@@ -208,7 +209,7 @@ static bool motorDebugParseCurrent(const char *text, bool allowNegative, long va
         }
         values[lIndex] = strtol(text, &lEnd, MOTORDEBUG_DECIMAL_BASE);
         if (*lEnd == '\0') {
-            return lIndex >= (MOTORDEBUG_CUR_ARGS - 2U);     /* Only the bandwidth is optional */
+            return lIndex >= (count - 2U);     /* Only the bandwidth is optional */
         }
         if (*lEnd != ' ') {
             return false;
@@ -330,7 +331,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
         long lValues[MOTORDEBUG_CUR_ARGS];
         int8_t lResult;
 
-        if (!motorDebugParseCurrent(&arguments[lIq ? strlen("iq ") : strlen("cur ")], lIq, lValues)) {
+        if (!motorDebugParseCurrent(&arguments[lIq ? strlen("iq ") : strlen("cur ")], lIq, lValues, MOTORDEBUG_CUR_ARGS)) {
             return CONSOLE_STATUS_INVALID_ARGUMENT;
         }
         lResult = lIq ? motorCtrlRequestIqStep((int32_t)lValues[0], (int32_t)lValues[1], (int32_t)lValues[2])
@@ -338,6 +339,20 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
         if (lResult == MOTORCTRL_OK) {
             LOG_I(gMotorDebugTag, "%s step requested: %ld -> %ld mA at %ld Hz, %lu beats each, capture on the step",
                   lIq ? "iq" : "id", lValues[0], lValues[1], lValues[2], (unsigned long)MOTORCTRL_STEP_TICKS);
+        }
+        return motorDebugShowResult(arguments, lResult);
+    }
+    if (strncmp(arguments, "torque ", strlen("torque ")) == 0) {
+        long lValues[MOTORDEBUG_TORQUE_ARGS];
+        int8_t lResult;
+
+        if (!motorDebugParseCurrent(&arguments[strlen("torque ")], true, lValues, MOTORDEBUG_TORQUE_ARGS)) {
+            return CONSOLE_STATUS_INVALID_ARGUMENT;
+        }
+        lResult = motorCtrlRequestTorque((int32_t)lValues[0], (int32_t)lValues[1]);
+        if (lResult == MOTORCTRL_OK) {
+            LOG_I(gMotorDebugTag, "torque requested: iq %ld mA at %ld Hz until stop, a trip or %u s",
+                  lValues[0], lValues[1], MOTORCTRL_TORQUE_SECONDS);
         }
         return motorDebugShowResult(arguments, lResult);
     }
@@ -387,7 +402,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "start|align|hold deg mV|step mV mV|cur/iq mA mA Hz|spin Hz|stop|clear|adc on/off|offset|cap", motorDebugConsoleMotor
+    "motor", "start|align|hold deg mV|step mV mV|cur/iq mA mA|torque mA|spin Hz|stop|clear|adc|offset|cap", motorDebugConsoleMotor
 };
 #endif
 

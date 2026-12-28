@@ -15,11 +15,13 @@
 
 #include <math.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 static volatile uint32_t gMotorProtectSessionSeq;   /* Main writes */
 static uint32_t gMotorProtectSeenSessionSeq;        /* JEOS only */
 static uint32_t gMotorProtectUvTicks;               /* JEOS only */
 static uint32_t gMotorProtectOvTicks;               /* JEOS only */
+static uint32_t gMotorProtectSpeedTicks;            /* JEOS only */
 
 /**
 * @brief  : Mark a new sampling session.
@@ -36,7 +38,10 @@ void motorProtectNewSession(void) {
 * @param  : sample This JEOS sample.
 * @return : All violations on this sample, MOTORCTRL_FAULT_* bits; MOTORCTRL_FAULT_STATE
 *           for a NULL sample, so a bad call trips instead of passing.
-* @note   : JEOS only. Phase currents count only once an offset is published.
+* @note   : JEOS only. Phase currents count only once an offset is published. The speed
+*           is zero while the encoder is offline or stale, so overspeed cannot see a
+*           lost sensor: modes that use the rotor angle trip with
+*           MOTORCTRL_FAULT_ENCODER instead.
 **/
 uint32_t motorProtectLimits(const stMotorCtrlSample *sample) {
     uint32_t lMask = 0U;
@@ -61,6 +66,9 @@ uint32_t motorProtectLimits(const stMotorCtrlSample *sample) {
     } else if (sample->vbus > MOTORPROTECT_OV_V) {
         lMask |= MOTORCTRL_FAULT_OV;
     }
+    if (fabsf(sample->omegaE) > MOTORPROTECT_OVERSPEED_RAD_S) {
+        lMask |= MOTORCTRL_FAULT_OVERSPEED;
+    }
     return lMask;
 }
 
@@ -68,11 +76,12 @@ uint32_t motorProtectLimits(const stMotorCtrlSample *sample) {
 * @brief  : Extend or break one streak.
 * @param  : ticks Streak length of this limit.
 * @param  : violated True when this sample is outside the limit.
-* @return : True once the streak reaches the voltage debounce interval.
+* @param  : needed Streak length that trips, in beats.
+* @return : True once the streak reaches the needed length.
 **/
-static inline bool motorProtectDebounce(uint32_t *ticks, bool violated) {
+static inline bool motorProtectDebounce(uint32_t *ticks, bool violated, uint32_t needed) {
     *ticks = violated ? *ticks + 1U : 0U;
-    return *ticks >= MOTORPROTECT_VBUS_TICKS;
+    return *ticks >= needed;
 }
 
 /**
@@ -80,7 +89,9 @@ static inline bool motorProtectDebounce(uint32_t *ticks, bool violated) {
 * @param  : limits Result of motorProtectLimits() for this beat.
 * @param  : outputOn True in CHARGE and RUN (MOE on). Undervoltage only counts then:
 *           with MOE off nothing is driven, so a low bus has nothing to protect,
-*           and "motor offset" must still work below the running floor.
+*           and "motor offset" must still work below the running floor. Overspeed
+*           only counts then too: tripping turns the outputs off, and a rotor that
+*           coasts or is turned by hand in IDLE is not a fault.
 * @return : Trip bits; zero when the drive may keep running.
 * @note   : JEOS only, every beat outside FAULT. The first sample of a new session
 *           counts as beat one. Overcurrent and overvoltage count in every state
@@ -94,17 +105,20 @@ uint32_t motorProtectQualify(uint32_t limits, bool outputOn) {
         gMotorProtectSeenSessionSeq = gMotorProtectSessionSeq;
         motorProtectReset();
     }
-    if (motorProtectDebounce(&gMotorProtectUvTicks, outputOn && ((limits & MOTORCTRL_FAULT_UV) != 0U))) {
+    if (motorProtectDebounce(&gMotorProtectUvTicks, outputOn && ((limits & MOTORCTRL_FAULT_UV) != 0U), MOTORPROTECT_VBUS_TICKS)) {
         lTrip |= MOTORCTRL_FAULT_UV;
     }
-    if (motorProtectDebounce(&gMotorProtectOvTicks, (limits & MOTORCTRL_FAULT_OV) != 0U)) {
+    if (motorProtectDebounce(&gMotorProtectOvTicks, (limits & MOTORCTRL_FAULT_OV) != 0U, MOTORPROTECT_VBUS_TICKS)) {
         lTrip |= MOTORCTRL_FAULT_OV;
+    }
+    if (motorProtectDebounce(&gMotorProtectSpeedTicks, outputOn && ((limits & MOTORCTRL_FAULT_OVERSPEED) != 0U), MOTORPROTECT_OVERSPEED_TICKS)) {
+        lTrip |= MOTORCTRL_FAULT_OVERSPEED;
     }
     return lTrip;
 }
 
 /**
-* @brief  : Drop both voltage streaks at a session boundary or a trip.
+* @brief  : Drop every streak at a session boundary or a trip.
 * @param  : None
 * @return : None
 * @note   : JEOS only.
@@ -112,6 +126,7 @@ uint32_t motorProtectQualify(uint32_t limits, bool outputOn) {
 void motorProtectReset(void) {
     gMotorProtectUvTicks = 0U;
     gMotorProtectOvTicks = 0U;
+    gMotorProtectSpeedTicks = 0U;
 }
 
 /**************************End of file********************************/
