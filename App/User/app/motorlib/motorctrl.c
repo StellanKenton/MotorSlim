@@ -56,6 +56,7 @@ static volatile bool gMotorCtrlFeedForwardOn = true;    /* Main writes in IDLE w
 static volatile bool gMotorCtrlAngleLeadOn = true;      /* Same access rule */
 static uint32_t gMotorCtrlHoldTicks;            /* JEOS only: completed writes; I/F stops counting when the ramp starts */
 static uint32_t gMotorCtrlChargeTicks;          /* JEOS only */
+static uint32_t gMotorCtrlPrepMs;               /* JEOS only: when the startup request was taken */
 static float gMotorCtrlFrameTheta;              /* JEOS only: d axis of the coming sample in the command-angle modes */
 static uint32_t gMotorCtrlLostTicks;            /* JEOS only: beats in a row with the I/F rotor out of step */
 
@@ -77,7 +78,6 @@ _Static_assert((MOTORCTRL_ALIGN_UD_MV > 0L) && (MOTORCTRL_ALIGN_UD_MV <= MOTORCT
 static uint16_t gMotorCtrlAlignRaw[MOTORCTRL_ALIGN_WINDOW];
 static uint32_t gMotorCtrlAlignNext;
 static uint32_t gMotorCtrlAlignCount;
-static uint32_t gMotorCtrlAlignPrepMs;           /* JEOS acceptance, before CALIB */
 static uint32_t gMotorCtrlAlignSince;            /* DWT at the start of collection */
 static uint16_t gMotorCtrlAlignStartRaw;         /* Angle at the end of the +90 degree hold */
 static volatile int32_t gMotorCtrlAlignMove;     /* Counts moved since then, positive = with the vector */
@@ -96,6 +96,9 @@ static volatile stMotorCtrlFault gMotorCtrlLastFault;
 static volatile uint32_t gMotorCtrlTripSeq;
 static volatile uint32_t gMotorCtrlHoldCaptureMisses;  /* JEOS counts, main logs */
 static uint32_t gMotorCtrlSeenHoldCaptureMisses; /* Main only */
+static volatile uint32_t gMotorCtrlPrepBlocked; /* Limits still violated when the preparation ran out */
+static volatile uint32_t gMotorCtrlPrepSeq;
+static uint32_t gMotorCtrlSeenPrepSeq;          /* Main only */
 static volatile uint32_t gMotorCtrlClearBlocked;
 static volatile uint32_t gMotorCtrlClearSeq;
 static uint32_t gMotorCtrlSeenTripSeq;          /* Main only */
@@ -702,16 +705,19 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
         return;
     }
 
-    /* A low bus can otherwise leave ALIGN armed indefinitely. Bound preparation
-       separately so calibration and bootstrap time do not shorten the two holds. */
+    /* A low bus or a coasting rotor would otherwise leave the request armed: the motor
+       would start by itself whenever the limits clear. OFFSET never turns the outputs on. */
+    if ((gMotorCtrlState == eMOTORCTRL_CALIB) && (gMotorCtrlStartup != eMOTORCTRL_REQUEST_OFFSET) &&
+        ((uint32_t)(bspTickGetMs() - gMotorCtrlPrepMs) >= MOTORCTRL_PREP_TIMEOUT_MS)) {
+        motorCtrlEnter(eMOTORCTRL_IDLE);
+        gMotorCtrlPrepBlocked = lLimits;
+        gMotorCtrlPrepSeq++;
+        return;
+    }
     if ((gMotorCtrlStartup == eMOTORCTRL_REQUEST_ALIGN) &&
         ((gMotorCtrlState == eMOTORCTRL_CALIB) || (gMotorCtrlState == eMOTORCTRL_CHARGE))) {
         stAs5600Sample lAngle;
 
-        if ((uint32_t)(bspTickGetMs() - gMotorCtrlAlignPrepMs) >= MOTORCTRL_ALIGN_TIMEOUT_MS) {
-            motorCtrlFinishAlign(MOTORCTRL_ERR_ALIGN_PREP);
-            return;
-        }
         if (!motorCtrlAlignRead(&lAngle)) {
             motorCtrlFinishAlign(MOTORCTRL_ERR_ENCODER);
             return;
@@ -726,9 +732,8 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
             (lRequest == eMOTORCTRL_REQUEST_TORQUE) || (lRequest == eMOTORCTRL_REQUEST_CURRENT_SPIN) ||
             (lRequest == eMOTORCTRL_REQUEST_ALIGN) || (lRequest == eMOTORCTRL_REQUEST_OFFSET)) {
             gMotorCtrlStartup = lRequest;
-            if (lRequest == eMOTORCTRL_REQUEST_ALIGN) {
-                gMotorCtrlAlignPrepMs = bspTickGetMs();
-            } else if (lRequest == eMOTORCTRL_REQUEST_SPIN) {
+            gMotorCtrlPrepMs = bspTickGetMs();
+            if (lRequest == eMOTORCTRL_REQUEST_SPIN) {
                 gMotorCtrlSpinTargetStep = gMotorCtrlSpinStepRequest;
                 gMotorCtrlSpinSlope = gMotorCtrlSpinSlopeRequest;
             } else if ((lRequest == eMOTORCTRL_REQUEST_HOLD) || (lRequest == eMOTORCTRL_REQUEST_VOLTAGE_STEP)) {
@@ -750,7 +755,7 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
     case eMOTORCTRL_CALIB:
         /* Need a sample with the new offset. Startup also needs every limit in range:
            UV and overspeed do not trip with MOE off, so a low bus or a rotor still
-           coasting too fast waits here without MOE. */
+           coasting too fast waits here without MOE, MOTORCTRL_PREP_TIMEOUT_MS at most. */
         if (gMotorCtrlOffsetPublished && sample->currentValid &&
             ((gMotorCtrlStartup == eMOTORCTRL_REQUEST_OFFSET) || (lLimits == 0U))) {
             motorCtrlEnter((gMotorCtrlStartup == eMOTORCTRL_REQUEST_OFFSET) ? eMOTORCTRL_IDLE : eMOTORCTRL_CHARGE);
@@ -1426,18 +1431,15 @@ void motorCtrlPrintState(void) {
 }
 
 /**
-* @brief  : Describe all instantaneous limits that blocked a clear.
-* @param  : mask JEOS decision for this request, zero on success.
+* @brief  : Describe all instantaneous limits that blocked a request.
+* @param  : what Text in front of each reason.
+* @param  : mask JEOS decision for this request, zero prints nothing.
 * @return : None
 * @note   : Fixed point, because LOG_* has no %f.
 **/
-static void motorCtrlLogClear(uint32_t mask) {
-    if (mask == 0U) {
-        LOG_I(gMotorCtrlTag, "fault cleared to IDLE");
-        return;
-    }
+static void motorCtrlLogLimits(const char *what, uint32_t mask) {
     if ((mask & MOTORCTRL_FAULT_OC_MASK) != 0U) {
-        LOG_W(gMotorCtrlTag, "clear rejected:%s%s%s overcurrent > %lu mA",
+        LOG_W(gMotorCtrlTag, "%s:%s%s%s overcurrent > %lu mA", what,
               ((mask & MOTORCTRL_FAULT_OC_U) != 0U) ? " U" : "",
               ((mask & MOTORCTRL_FAULT_OC_V) != 0U) ? " V" : "",
               ((mask & MOTORCTRL_FAULT_OC_W) != 0U) ? " W" : "",
@@ -1448,11 +1450,11 @@ static void motorCtrlLogClear(uint32_t mask) {
         const float lLimit = lLow ? MOTORPROTECT_UV_V : MOTORPROTECT_OV_V;
         const unsigned long lMv = (unsigned long)(lLimit * MOTORCTRL_MV_PER_V + 0.5f);
 
-        LOG_W(gMotorCtrlTag, "clear rejected: VBUS %c %lu.%03lu V", lLow ? '<' : '>',
+        LOG_W(gMotorCtrlTag, "%s: VBUS %c %lu.%03lu V", what, lLow ? '<' : '>',
               lMv / MOTORCTRL_MV_PER_V, lMv % MOTORCTRL_MV_PER_V);
     }
     if ((mask & MOTORCTRL_FAULT_OVERSPEED) != 0U) {
-        LOG_W(gMotorCtrlTag, "clear rejected: rotor still above %lu electrical Hz", (unsigned long)MOTORPROTECT_OVERSPEED_HZ);
+        LOG_W(gMotorCtrlTag, "%s: rotor still above %lu electrical Hz", what, (unsigned long)MOTORPROTECT_OVERSPEED_HZ);
     }
 }
 
@@ -1467,6 +1469,8 @@ static void motorCtrlReportEvents(void) {
     const uint32_t lPrimask = __get_PRIMASK();
     uint32_t lClearSeq;
     uint32_t lBlocked;
+    uint32_t lPrepSeq;
+    uint32_t lPrepBlocked;
     uint32_t lTripSeq;
     uint32_t lHoldCaptureMisses;
     uint32_t lAlignSeq;
@@ -1477,6 +1481,8 @@ static void motorCtrlReportEvents(void) {
     __disable_irq();
     lClearSeq = gMotorCtrlClearSeq;
     lBlocked = gMotorCtrlClearBlocked;
+    lPrepSeq = gMotorCtrlPrepSeq;
+    lPrepBlocked = gMotorCtrlPrepBlocked;
     lTripSeq = gMotorCtrlTripSeq;
     lHoldCaptureMisses = gMotorCtrlHoldCaptureMisses;
     lAlignSeq = gMotorCtrlAlignSeq;
@@ -1490,8 +1496,6 @@ static void motorCtrlReportEvents(void) {
         if (lAlignResult == MOTORCTRL_OK) {
             motorCtrlLogAlignment(lAlignZero, true);
             LOG_I(gMotorCtrlTag, "align: rotor moved %ld counts from +90 to 0 degrees", (long)lAlignMove);
-        } else if (lAlignResult == MOTORCTRL_ERR_ALIGN_PREP) {
-            LOG_W(gMotorCtrlTag, "align startup timed out after %u ms", MOTORCTRL_ALIGN_TIMEOUT_MS);
         } else if (lAlignResult == MOTORCTRL_ERR_ALIGN_TIMEOUT) {
             LOG_W(gMotorCtrlTag, "align timed out after %u ms", MOTORCTRL_ALIGN_TIMEOUT_MS);
         } else if (lAlignResult == MOTORCTRL_ERR_ALIGN_MOVE) {
@@ -1503,7 +1507,15 @@ static void motorCtrlReportEvents(void) {
     }
     if (lClearSeq != gMotorCtrlSeenClearSeq) {
         gMotorCtrlSeenClearSeq = lClearSeq;
-        motorCtrlLogClear(lBlocked);
+        if (lBlocked == 0U) {
+            LOG_I(gMotorCtrlTag, "fault cleared to IDLE");
+        }
+        motorCtrlLogLimits("clear rejected", lBlocked);
+    }
+    if (lPrepSeq != gMotorCtrlSeenPrepSeq) {
+        gMotorCtrlSeenPrepSeq = lPrepSeq;
+        LOG_W(gMotorCtrlTag, "start given up after %u ms, back to IDLE", MOTORCTRL_PREP_TIMEOUT_MS);
+        motorCtrlLogLimits("start given up", lPrepBlocked);
     }
     if (lHoldCaptureMisses != gMotorCtrlSeenHoldCaptureMisses) {
         gMotorCtrlSeenHoldCaptureMisses = lHoldCaptureMisses;

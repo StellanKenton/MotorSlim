@@ -39,7 +39,6 @@
 #define MOTORCTRL_ERR_VOLTAGE         (-19)     /* Above MOTORCTRL_HOLD_UD_MAX_MV, not positive, or a step that does not rise */
 #define MOTORCTRL_ERR_ENCODER         (-23)     /* AS5600 offline or stale */
 #define MOTORCTRL_ERR_ALIGN_TIMEOUT   (-24)     /* No stable window before the deadline */
-#define MOTORCTRL_ERR_ALIGN_PREP      (-25)     /* Startup timed out before alignment */
 #define MOTORCTRL_ALIGN_PENDING       0         /* Window not settled yet, internal */
 #define MOTORCTRL_ERR_ALIGN_MOVE      (-26)     /* Rotor did not follow the vector from +90 to 0 degrees */
 #define MOTORCTRL_ERR_CURRENT         (-27)     /* Outside the range of cur, iq, torque or if, see MOTORCTRL_*_MAX_MA */
@@ -56,7 +55,7 @@
 #define MOTORCTRL_ALIGN_UD_MV         2000L
 #define MOTORCTRL_ALIGN_PRE_MS        300U      /* Electrical +90 degrees */
 #define MOTORCTRL_ALIGN_SETTLE_MS     200U      /* Minimum at zero before collecting */
-#define MOTORCTRL_ALIGN_TIMEOUT_MS    1000U     /* Separate budgets for startup and both holds combined */
+#define MOTORCTRL_ALIGN_TIMEOUT_MS    1000U     /* Both holds combined, preparation not included */
 #define MOTORCTRL_ALIGN_WINDOW        20U       /* Distinct consecutive RAW ANGLE samples */
 #define MOTORCTRL_ALIGN_SPAN          2L        /* Max minus min in mechanical counts */
 /* +90 to 0 electrical degrees is 4096 / 7 / 4 = 146 counts; about 30 % either way
@@ -74,6 +73,9 @@
 #define MOTORCTRL_MRAD_PER_RAD        1000.0f
 #define MOTORCTRL_MDEG_PER_TURN       360000.0f
 
+/* Calibration takes 51 ms and a rotor coasts down from 100 Hz in about 0.3 s. After this
+   the request is dropped, so that a bus that comes back later cannot start the motor. */
+#define MOTORCTRL_PREP_TIMEOUT_MS     1000U
 #define MOTORCTRL_CHARGE_TICKS        200U      /* 10 ms with all low sides on */
 /* d-axis voltage in the open-loop frame: SPIN at 0 Hz, the default for HOLD. */
 #define MOTORCTRL_OPEN_LOOP_UD_MV     1000L
