@@ -50,6 +50,8 @@ SECTIONS
         *(.text.motorCtrlMeasureDq .text.motorCtrlMeasureDq.*)
         *(.text.motorCtrlStep .text.motorCtrlStep.*)
         *(.text.motorCtrlSpin .text.motorCtrlSpin.*)
+        *(.text.motorCtrlSpinAdvance .text.motorCtrlSpinAdvance.*)
+        *(.text.motorCtrlCurrentSpin .text.motorCtrlCurrentSpin.*)
         *(.text.motorCtrlCurrentStep .text.motorCtrlCurrentStep.*)
         *(.text.motorCtrlTorque .text.motorCtrlTorque.*)
         *(.text.motorCtrlRegulate .text.motorCtrlRegulate.*)

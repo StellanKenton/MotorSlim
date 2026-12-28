@@ -42,7 +42,7 @@
 #define MOTORCTRL_ERR_ALIGN_PREP      (-25)     /* Startup timed out before alignment */
 #define MOTORCTRL_ALIGN_PENDING       0         /* Window not settled yet, internal */
 #define MOTORCTRL_ERR_ALIGN_MOVE      (-26)     /* Rotor did not follow the vector from +90 to 0 degrees */
-#define MOTORCTRL_ERR_CURRENT         (-27)     /* Outside the range of cur, iq or torque, see MOTORCTRL_*_MAX_MA */
+#define MOTORCTRL_ERR_CURRENT         (-27)     /* Outside the range of cur, iq, torque or if, see MOTORCTRL_*_MAX_MA */
 #define MOTORCTRL_ERR_BANDWIDTH       (-28)     /* Outside MOTORCTRL_CURRENT_BW_MIN_HZ to _MAX_HZ */
 
 /* M1 with AS5600 DIR low. The zero is fixed: spinning at +50 and -50 Hz gave 9.1 degrees
@@ -89,7 +89,7 @@
 /* Current loop, M1 (2804) measured in S2. Pole-zero cancellation: Kp = L * wc, Ki = R * wc. */
 #define MOTORCTRL_MOTOR_RS_OHM        2.79f
 #define MOTORCTRL_MOTOR_LS_H          0.00076f
-#define MOTORCTRL_MOTOR_FLUX_WB       0.0035f   /* From the datasheet; the no-load uq slope on 2026-12-28 suggests 0.0034 */
+#define MOTORCTRL_MOTOR_FLUX_WB       0.0035f   /* From the datasheet; I/F at +-50 Hz measured 0.00345 (2026-12-28) */
 /* Same bound as HOLD: a wrong PI at standstill ends at 0.9 A, below the 1.8 A trip. */
 #define MOTORCTRL_CURRENT_LIMIT_V     ((float)MOTORCTRL_HOLD_UD_MAX_MV / (float)MOTORCTRL_MV_PER_V)
 #define MOTORCTRL_CURRENT_MAX_MA      500L      /* 100 -> 500 mA at 1 kHz needs 2.3 V, below the limit */
@@ -106,6 +106,17 @@
 #define MOTORCTRL_SPIN_MV_PER_HZ      22L
 #define MOTORCTRL_SPIN_MV_PER_HZ_MAX  1000L     /* Input sanity bound, far above any motor used here */
 #define MOTORCTRL_MILLIHZ_PER_HZ      1000U
+/* CURRENT_SPIN (I/F): the angle is commanded, the current loop pulls the rotor along.
+   At 300 mA M1 lags by about 4 degrees and swings by up to 30 at its own 23 Hz while the
+   ramp passes 7 to 15 and 22 to 26 Hz (measured). Simulated: 17 degrees at 100 mA. */
+#define MOTORCTRL_IF_CURRENT_MA       300L      /* Default */
+#define MOTORCTRL_IF_CURRENT_MIN_MA   100L      /* Friction takes about 28 mA; cogging may need more than 100 */
+#define MOTORCTRL_IF_CURRENT_MAX_MA   300L
+#define MOTORCTRL_IF_MAX_HZ           80L       /* 2.1 V at 300 mA, clear of the 100 Hz overspeed trip */
+#define MOTORCTRL_IF_PRE_MS           500U      /* At +90 degrees, then */
+#define MOTORCTRL_IF_SETTLE_MS        1000U     /* at 0 before the ramp: the swing after the jump dies out in 0.2 s */
+#define MOTORCTRL_IF_LOST_RAD         (MOTORCTRL_TWO_PI * 0.25f)    /* The pull weakens beyond 90 degrees */
+#define MOTORCTRL_IF_LOST_TICKS       100U      /* 5 ms: half of the time a stopped rotor spends beyond it at 50 Hz */
 #define MOTORCTRL_TWO_PI              6.28318531f
 
 /* Fault bits: limits from motorprotect plus the state machine's own check. */
@@ -118,6 +129,7 @@
 #define MOTORCTRL_FAULT_FOC           (1U << 6U)    /* Voltage command calculation failed */
 #define MOTORCTRL_FAULT_ENCODER       (1U << 7U)    /* No valid rotor angle while the loop needs it */
 #define MOTORCTRL_FAULT_OVERSPEED     (1U << 8U)    /* Rotor faster than MOTORPROTECT_OVERSPEED_HZ */
+#define MOTORCTRL_FAULT_SYNC          (1U << 9U)    /* I/F: the rotor no longer follows the commanded angle */
 #define MOTORCTRL_FAULT_OC_MASK       (MOTORCTRL_FAULT_OC_U | MOTORCTRL_FAULT_OC_V | MOTORCTRL_FAULT_OC_W)
 
 typedef enum {
@@ -138,6 +150,7 @@ typedef enum {
     eMOTORCTRL_REQUEST_CURRENT_STEP,    /* id step at theta = 0 */
     eMOTORCTRL_REQUEST_IQ_STEP,         /* iq step at the rotor angle */
     eMOTORCTRL_REQUEST_TORQUE,          /* Constant iq at the rotor angle */
+    eMOTORCTRL_REQUEST_CURRENT_SPIN,    /* I/F: constant id at a commanded turning angle */
     eMOTORCTRL_REQUEST_STOP,
     eMOTORCTRL_REQUEST_CLEAR,
     eMOTORCTRL_REQUEST_ALIGN
@@ -164,8 +177,8 @@ typedef struct {
     int8_t captureResult;
 } stMotorCtrlFault;
 
-/* Arguments of CURRENT_STEP (d axis), IQ_STEP and TORQUE (q axis, TORQUE uses only
-   fromA), the other axis is kept at zero. The gains apply to both axes and use the L measured on the d axis. The q steps
+/* Arguments of CURRENT_STEP and CURRENT_SPIN (d axis), IQ_STEP and TORQUE (q axis); the
+   other axis is kept at zero. TORQUE and CURRENT_SPIN use only fromA. The gains apply to both axes and use the L measured on the d axis. The q steps
    fit a larger L (0.9 to 1.1 mH, not measured directly), overshoot stays below 3 %. */
 typedef struct {
     float fromA;            /* First reference in A */
@@ -193,6 +206,7 @@ int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt);
 int8_t motorCtrlRequestCurrentStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz);
 int8_t motorCtrlRequestIqStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz);
 int8_t motorCtrlRequestTorque(int32_t milliAmp, int32_t bandwidthHz);
+int8_t motorCtrlRequestCurrentSpin(int32_t targetMilliHz, int32_t milliAmp);  /* Signed electrical frequency */
 int8_t motorCtrlSetFeedForward(bool enable);
 int8_t motorCtrlSetAngleLead(bool enable);
 int8_t motorCtrlRequestSpin(int32_t targetMilliHz, int32_t milliVoltPerHz);  /* Signed electrical frequency */

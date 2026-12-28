@@ -83,13 +83,13 @@ static int8_t motorDebugError(const char *command, int8_t result) {
         lReason = "AS5600 offline or stale";
         break;
     case MOTORCTRL_ERR_FREQUENCY:
-        lReason = "expected nonzero electrical Hz below half the sampling rate in magnitude";
+        lReason = "electrical Hz is 0 or beyond the limit (if: IF_MAX_HZ)";
         break;
     case MOTORCTRL_ERR_VOLTAGE:
         lReason = "voltage must be above 0 and within MOTORCTRL_HOLD_UD_MAX_MV (spin: at the target Hz), and a step must rise";
         break;
     case MOTORCTRL_ERR_CURRENT:
-        lReason = "cur: 1 to CURRENT_MAX_MA, iq: +-IQ_MAX_MA, torque: +-TORQUE_MAX_MA";
+        lReason = "outside the mA range of this command, see motorctrl.h";
         break;
     case MOTORCTRL_ERR_BANDWIDTH:
         lReason = "bandwidth outside MOTORCTRL_CURRENT_BW_MIN_HZ to _MAX_HZ";
@@ -220,15 +220,15 @@ static bool motorDebugParseCurrent(const char *text, bool allowNegative, long *v
 }
 
 /**
-* @brief  : Parse "motor spin <Hz> [mV/Hz]" without the floating-point libc parser.
-* @param  : text Arguments after "spin ".
+* @brief  : Parse "<Hz> [number]" of spin and if without the floating-point libc parser.
+* @param  : text Arguments after "spin " or "if ".
 * @param  : milliHz Result in mHz.
-* @param  : milliVoltPerHz V/F slope, MOTORCTRL_SPIN_MV_PER_HZ when omitted.
+* @param  : extra V/F slope or current; the caller sets the default first.
 * @return : True for a decimal number with up to three fractional digits, then an
-*           optional unsigned whole slope.
-* @note   : motorCtrlRequestSpin() checks the ranges.
+*           optional unsigned whole number.
+* @note   : The motorCtrlRequest function checks the ranges.
 **/
-static bool motorDebugParseSpin(const char *text, int32_t *milliHz, long *milliVoltPerHz) {
+static bool motorDebugParseSpin(const char *text, int32_t *milliHz, long *extra) {
     const bool lReverse = (*text == '-');
     char *lEnd;
     unsigned long lWhole;
@@ -258,9 +258,8 @@ static bool motorDebugParseSpin(const char *text, int32_t *milliHz, long *milliV
             lEnd++;
         }
     }
-    *milliVoltPerHz = MOTORCTRL_SPIN_MV_PER_HZ;
     if ((lEnd[0] == ' ') && (lEnd[1] >= '0') && (lEnd[1] <= '9')) {
-        *milliVoltPerHz = strtol(&lEnd[1], &lEnd, MOTORDEBUG_DECIMAL_BASE);
+        *extra = strtol(&lEnd[1], &lEnd, MOTORDEBUG_DECIMAL_BASE);
     }
     if (*lEnd != '\0') {
         return false;
@@ -364,7 +363,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
     }
     if (strncmp(arguments, "spin ", strlen("spin ")) == 0) {
         int32_t lMilliHz;
-        long lSlope;
+        long lSlope = MOTORCTRL_SPIN_MV_PER_HZ;
         int8_t lResult;
 
         if (!motorDebugParseSpin(&arguments[strlen("spin ")], &lMilliHz, &lSlope)) {
@@ -374,6 +373,21 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
         if (lResult == MOTORCTRL_OK) {
             LOG_I(gMotorDebugTag, "spin requested: %ld electrical mHz, ramp %ld Hz/s, ud %ld mV + %ld mV/Hz",
                   (long)lMilliHz, MOTORCTRL_SPIN_RAMP_HZ_S, MOTORCTRL_OPEN_LOOP_UD_MV, lSlope);
+        }
+        return motorDebugShowResult(arguments, lResult);
+    }
+    if (strncmp(arguments, "if ", strlen("if ")) == 0) {
+        int32_t lMilliHz;
+        long lMilliAmp = MOTORCTRL_IF_CURRENT_MA;
+        int8_t lResult;
+
+        if (!motorDebugParseSpin(&arguments[strlen("if ")], &lMilliHz, &lMilliAmp)) {
+            return CONSOLE_STATUS_INVALID_ARGUMENT;
+        }
+        lResult = motorCtrlRequestCurrentSpin(lMilliHz, (int32_t)lMilliAmp);
+        if (lResult == MOTORCTRL_OK) {
+            LOG_I(gMotorDebugTag, "if requested: %ld electrical mHz at %ld mA, align %u ms, then ramp %ld Hz/s",
+                  (long)lMilliHz, lMilliAmp, MOTORCTRL_IF_PRE_MS + MOTORCTRL_IF_SETTLE_MS, MOTORCTRL_SPIN_RAMP_HZ_S);
         }
         return motorDebugShowResult(arguments, lResult);
     }
@@ -408,7 +422,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "start|align|hold deg|step mV|cur/iq mA|torque mA|ff/lead|spin Hz|stop|clear|adc|offset|cap", motorDebugConsoleMotor
+    "motor", "start|align|hold deg|step mV|cur/iq mA|torque mA|ff/lead|if/spin Hz|stop|clear|adc|offset|cap", motorDebugConsoleMotor
 };
 #endif
 
