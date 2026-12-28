@@ -51,6 +51,7 @@ static float gMotorCtrlStepUd;                  /* JEOS only: second STEP voltag
 static volatile stMotorCtrlCurrentStep gMotorCtrlCurrentRequest;   /* Main writes before posting CURRENT_STEP, IQ_STEP or TORQUE */
 static stMotorCtrlCurrentStep gMotorCtrlCurrentStep;    /* JEOS only: copied when one of them is taken */
 static stFocPiDq gMotorCtrlPi;                  /* JEOS only: cleared at every RUN entry */
+static volatile bool gMotorCtrlFeedForwardOn = true;    /* Main writes in IDLE with no request pending, JEOS reads */
 static uint32_t gMotorCtrlHoldTicks;            /* JEOS only: completed HOLD, STEP, TORQUE or ALIGN writes */
 static uint32_t gMotorCtrlChargeTicks;          /* JEOS only */
 static float gMotorCtrlAppliedTheta;            /* JEOS only: angle of the last vector written to CCR */
@@ -473,15 +474,23 @@ static void motorCtrlVoltageStep(stMotorCtrlSample *sample) {
 * @brief  : Run both current axes for one beat and write the resulting vector.
 * @param  : sample This beat, with currentDq measured at theta.
 * @param  : theta Angle of the d axis in rad.
+* @param  : omegaE Speed of that axis in rad/s: the rotor speed, or 0 for a fixed angle.
 * @param  : ref Current references in A.
 * @return : True after writing the duties, false after a trip with MOTORCTRL_FAULT_FOC.
-* @note   : JEOS only, in RUN. No feedforward and no angle lead yet: at 100 electrical Hz
-*           the integrator carries 2.2 V of back-EMF and the vector lags by 1.8 degrees.
+* @note   : JEOS only, in RUN. The feedforward takes the references: they carry no
+*           measurement noise and close no second loop. The speed lags by 8 ms, the
+*           integrators supply the rest. No angle lead yet: at 100 electrical Hz the
+*           vector lags by 1.8 degrees.
 **/
-static bool motorCtrlRegulate(stMotorCtrlSample *sample, float theta, const stFocMathDq *ref) {
-    const stFocMathDq lFeedForward = {0.0f, 0.0f};
+static bool motorCtrlRegulate(stMotorCtrlSample *sample, float theta, float omegaE, const stFocMathDq *ref) {
+    stFocMathDq lFeedForward = {0.0f, 0.0f};
     stFocMathDq lVoltage;
 
+    if (gMotorCtrlFeedForwardOn &&
+        (focPiDqFeedForward(omegaE, ref, MOTORCTRL_MOTOR_LS_H, MOTORCTRL_MOTOR_FLUX_WB, &lFeedForward) != FOCPI_OK)) {
+        motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
+        return false;
+    }
     if (focPiDqStep(&gMotorCtrlPi, ref, &sample->currentDq, &lFeedForward, MOTORCTRL_CURRENT_LIMIT_V, &lVoltage) != FOCPI_OK) {
         motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
         return false;
@@ -515,7 +524,7 @@ static void motorCtrlCurrentStep(stMotorCtrlSample *sample) {
         motorCtrlTrip(MOTORCTRL_FAULT_ENCODER, sample);
         return;
     }
-    if (!motorCtrlRegulate(sample, lIqStep ? sample->thetaE : gMotorCtrlHoldTheta, &lRef)) {
+    if (!motorCtrlRegulate(sample, lIqStep ? sample->thetaE : gMotorCtrlHoldTheta, lIqStep ? sample->omegaE : 0.0f, &lRef)) {
         return;
     }
     if ((gMotorCtrlHoldTicks == MOTORCTRL_STEP_TICKS) && (motorScopeTriggerNow() != SCOPE_OK)) {
@@ -544,7 +553,7 @@ static void motorCtrlTorque(stMotorCtrlSample *sample) {
         motorCtrlTrip(MOTORCTRL_FAULT_ENCODER, sample);
         return;
     }
-    if (motorCtrlRegulate(sample, sample->thetaE, &lRef)) {
+    if (motorCtrlRegulate(sample, sample->thetaE, sample->omegaE, &lRef)) {
         gMotorCtrlHoldTicks++;
     }
 }
@@ -1042,6 +1051,22 @@ int8_t motorCtrlRequestTorque(int32_t milliAmp, int32_t bandwidthHz) {
 }
 
 /**
+* @brief  : Turn the feedforward of the rotor-angle modes on or off, on after boot.
+* @param  : enable True to add it to the PI outputs.
+* @return : MOTORCTRL_OK or MOTORCTRL_ERR_STATE.
+* @note   : Main loop only. Refused outside IDLE: the integrator already carries the
+*           back-EMF, so switching while the rotor turns would add it twice for a moment.
+*           JEOS leaves IDLE only on a request from this loop, so no masking is needed.
+**/
+int8_t motorCtrlSetFeedForward(bool enable) {
+    if ((gMotorCtrlState != eMOTORCTRL_IDLE) || (gMotorCtrlRequest != eMOTORCTRL_REQUEST_NONE)) {
+        return MOTORCTRL_ERR_STATE;
+    }
+    gMotorCtrlFeedForwardOn = enable;
+    return MOTORCTRL_OK;
+}
+
+/**
 * @brief  : Request open-loop rotation from standstill, through CALIB and CHARGE.
 * @param  : targetMilliHz Signed electrical frequency in mHz, negative for reverse.
 * @param  : milliVoltPerHz V/F slope, 0 to MOTORCTRL_SPIN_MV_PER_HZ_MAX; 0 keeps the voltage fixed.
@@ -1223,8 +1248,8 @@ void motorCtrlPrintState(void) {
     if ((uint32_t)lState >= (sizeof(lNames) / sizeof(lNames[0]))) {
         LOG_E(gMotorCtrlTag, "invalid motor state %lu", (unsigned long)lState);
     } else {
-        LOG_I(gMotorCtrlTag, "state=%s fault=0x%02lX", lNames[lState],
-              (unsigned long)((lState == eMOTORCTRL_FAULT) ? lFault.mask : 0U));
+        LOG_I(gMotorCtrlTag, "state=%s fault=0x%02lX feedforward=%s", lNames[lState],
+              (unsigned long)((lState == eMOTORCTRL_FAULT) ? lFault.mask : 0U), gMotorCtrlFeedForwardOn ? "on" : "off");
     }
     motorCtrlLogAlignment(lAlignZero, lAlignValid);
     if (lFault.mask == 0U) {

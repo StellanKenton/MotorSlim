@@ -27,6 +27,9 @@ set(APP_DEFINES
     # RTT down-buffer 0 carries console input; the SEGGER default of 16 byte is
     # shorter than one command line. Set here because Firmware/ stays unmodified.
     BUFFER_SIZE_DOWN=128
+    # RTT up-buffer 0 carries the log and drops what does not fit. One "motor"
+    # status after a trip takes up to about 1300 byte, more than the default 1024.
+    BUFFER_SIZE_UP=1536
 )
 
 # ---------------------------------------------------------------------------

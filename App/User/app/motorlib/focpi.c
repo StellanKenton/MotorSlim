@@ -127,4 +127,29 @@ int8_t focPiDqStep(stFocPiDq *pi, const stFocMathDq *ref, const stFocMathDq *mea
     *out = lOut;
     return FOCPI_OK;
 }
+
+/**
+* @brief  : Voltages that cancel the speed terms of the dq equations.
+* @param  : omegaE  Electrical speed (rad/s), signed.
+* @param  : current Currents of both axes (A).
+* @param  : ls      Phase inductance (H), the same for both axes.
+* @param  : flux    Magnet flux linkage (Wb).
+* @param  : out     Feedforward voltages (V) for focPiDqStep().
+* @return : FOCPI_OK on success, FOCPI_ERR_NULL on failure.
+* @note   : On failure *out stays unchanged. Task or ISR context.
+**/
+int8_t focPiDqFeedForward(float omegaE, const stFocMathDq *current, float ls, float flux, stFocMathDq *out) {
+    float lUd;
+    float lUq;
+
+    if ((current == NULL) || (out == NULL)) {
+        return FOCPI_ERR_NULL;
+    }
+
+    lUd = -omegaE * ls * current->q;
+    lUq = omegaE * (ls * current->d + flux);
+    out->d = lUd;
+    out->q = lUq;
+    return FOCPI_OK;
+}
 /**************************End of file********************************/

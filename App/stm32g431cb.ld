@@ -69,6 +69,7 @@ SECTIONS
         *(.text.focMathInvClarkeCalc .text.focMathInvClarkeCalc.*)
         *(.text.focMathClampDuty .text.focMathClampDuty.*)
         *(.text.focPiDqStep .text.focPiDqStep.*)
+        *(.text.focPiDqFeedForward .text.focPiDqFeedForward.*)
         *(.text.focPiStep .text.focPiStep.*)
         *(.text.scopeCaptureSample .text.scopeCaptureSample.*)
         *(.text.scopeCaptureIsReady .text.scopeCaptureIsReady.*)

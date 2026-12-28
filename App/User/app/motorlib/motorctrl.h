@@ -86,6 +86,7 @@
 /* Current loop, M1 (2804) measured in S2. Pole-zero cancellation: Kp = L * wc, Ki = R * wc. */
 #define MOTORCTRL_MOTOR_RS_OHM        2.79f
 #define MOTORCTRL_MOTOR_LS_H          0.00076f
+#define MOTORCTRL_MOTOR_FLUX_WB       0.0035f   /* From the datasheet; the no-load uq slope on 2026-12-28 suggests 0.0034 */
 /* Same bound as HOLD: a wrong PI at standstill ends at 0.9 A, below the 1.8 A trip. */
 #define MOTORCTRL_CURRENT_LIMIT_V     ((float)MOTORCTRL_HOLD_UD_MAX_MV / (float)MOTORCTRL_MV_PER_V)
 #define MOTORCTRL_CURRENT_MAX_MA      500L      /* 100 -> 500 mA at 1 kHz needs 2.3 V, below the limit */
@@ -189,6 +190,7 @@ int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt);
 int8_t motorCtrlRequestCurrentStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz);
 int8_t motorCtrlRequestIqStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz);
 int8_t motorCtrlRequestTorque(int32_t milliAmp, int32_t bandwidthHz);
+int8_t motorCtrlSetFeedForward(bool enable);
 int8_t motorCtrlRequestSpin(int32_t targetMilliHz, int32_t milliVoltPerHz);  /* Signed electrical frequency */
 int8_t motorCtrlRequestStop(void);
 int8_t motorCtrlRequestClear(void);

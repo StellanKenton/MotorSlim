@@ -44,6 +44,7 @@ int8_t focPiReset(stFocPi *pi);
 int8_t focPiStep(stFocPi *pi, float ref, float meas, float feedForward, float limit, float *out);
 int8_t focPiDqReset(stFocPiDq *pi);
 int8_t focPiDqStep(stFocPiDq *pi, const stFocMathDq *ref, const stFocMathDq *meas, const stFocMathDq *feedForward, float limit, stFocMathDq *out);
+int8_t focPiDqFeedForward(float omegaE, const stFocMathDq *current, float ls, float flux, stFocMathDq *out);
 
 #ifdef __cplusplus
 }
