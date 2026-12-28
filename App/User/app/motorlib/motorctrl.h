@@ -119,6 +119,8 @@ typedef struct {
     float vbus;             /* Bus voltage in V */
     float theta;            /* Command angle in rad on this beat */
     float ud;               /* Command d-axis voltage in V on this beat */
+    float uq;               /* Command q-axis voltage in V, in the frame of theta like ud */
+    stFocMathDq currentDq;  /* id and iq in A, see motorCtrlMeasureDq() for the frame */
     float thetaE;           /* Rotor electrical angle in [0, 2*pi), rad */
     float omegaE;           /* Signed electrical speed in rad/s, zero if stale or offline */
     bool thetaEValid;       /* Fresh encoder sample and a calibrated zero */

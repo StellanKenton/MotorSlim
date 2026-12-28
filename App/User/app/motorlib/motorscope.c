@@ -23,9 +23,14 @@
 
 static const char *const gMotorScopeTag = "motorscope";
 static const float gMotorScopeScales[MOTORSCOPE_CHANNELS] = {
-    MOTORSCOPE_SCALE_A, MOTORSCOPE_SCALE_A, MOTORSCOPE_SCALE_A,
-    MOTORSCOPE_SCALE_V, MOTORSCOPE_SCALE_RAD, MOTORSCOPE_SCALE_V,
-    MOTORSCOPE_SCALE_RAD, MOTORSCOPE_SCALE_RAD_S
+    [MOTORSCOPE_CH_IA] = MOTORSCOPE_SCALE_A,
+    [MOTORSCOPE_CH_IB] = MOTORSCOPE_SCALE_A,
+    [MOTORSCOPE_CH_THETA] = MOTORSCOPE_SCALE_RAD,
+    [MOTORSCOPE_CH_THETA_E] = MOTORSCOPE_SCALE_RAD,
+    [MOTORSCOPE_CH_ID] = MOTORSCOPE_SCALE_A,
+    [MOTORSCOPE_CH_IQ] = MOTORSCOPE_SCALE_A,
+    [MOTORSCOPE_CH_UD] = MOTORSCOPE_SCALE_V,
+    [MOTORSCOPE_CH_UQ] = MOTORSCOPE_SCALE_V
 };
 static bool gMotorScopeReady;                               /* Main loop only */
 static volatile bool gMotorScopeCaptureRequest = false;     /* Main sets, JEOS clears */
@@ -171,12 +176,12 @@ void motorScopeSample(const stMotorCtrlSample *sample) {
     const float lValues[MOTORSCOPE_CHANNELS] = {
         [MOTORSCOPE_CH_IA] = sample->current.a,
         [MOTORSCOPE_CH_IB] = sample->current.b,
-        [MOTORSCOPE_CH_IC] = sample->current.c,
-        [MOTORSCOPE_CH_VBUS] = sample->vbus,
         [MOTORSCOPE_CH_THETA] = sample->theta,
-        [MOTORSCOPE_CH_UD] = sample->ud,
         [MOTORSCOPE_CH_THETA_E] = sample->thetaE,
-        [MOTORSCOPE_CH_OMEGA_E] = sample->omegaE,
+        [MOTORSCOPE_CH_ID] = sample->currentDq.d,
+        [MOTORSCOPE_CH_IQ] = sample->currentDq.q,
+        [MOTORSCOPE_CH_UD] = sample->ud,
+        [MOTORSCOPE_CH_UQ] = sample->uq,
     };
 
     if (FOCDEBUG_FAST_LOOP_ENABLE != 0U) {

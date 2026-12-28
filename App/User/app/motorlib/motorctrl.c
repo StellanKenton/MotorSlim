@@ -2,8 +2,8 @@
 * @file     : motorctrl.c
 * @brief    : Motor control core.
 * @details  : The ADC JEOS handler (20 kHz, priority 0) runs one beat per PWM period:
-*             read and convert -> protect and step the state machine -> statistics ->
-*             scope -> timing. Ownership:
+*             read and convert -> rotor angle, id and iq -> protect and step the state
+*             machine -> statistics -> scope -> timing. Ownership:
 *             - JEOS alone changes the state, MOE, CCR1-3 and the fault record.
 *             - The main loop posts at most one request; JEOS consumes it on the next
 *               beat, also when it rejects it or trips. A request's arguments
@@ -48,6 +48,7 @@ static volatile float gMotorCtrlStepUdRequest;  /* Main writes before posting VO
 static float gMotorCtrlStepUd;                  /* JEOS only: second STEP voltage */
 static uint32_t gMotorCtrlHoldTicks;            /* JEOS only: completed HOLD, STEP or ALIGN writes */
 static uint32_t gMotorCtrlChargeTicks;          /* JEOS only */
+static float gMotorCtrlAppliedTheta;            /* JEOS only: angle of the last vector written to CCR */
 
 /* With Fs beats/s, one turn is Fs^2 counts. A step of Fs counts/beat
    means 1 Hz, so adding 5 to the step each beat gives exactly 5 Hz/s. */
@@ -177,8 +178,10 @@ static bool motorCtrlApplyVector(stMotorCtrlSample *sample, float theta, float u
         return false;
     }
     bspPwmSetDuty(lDuty.a, lDuty.b, lDuty.c);
+    gMotorCtrlAppliedTheta = theta;
     sample->theta = theta;
     sample->ud = ud;
+    sample->uq = MOTORCTRL_OPEN_LOOP_UQ_V;
     return true;
 }
 
@@ -238,6 +241,34 @@ static void motorCtrlEstimateAngle(stMotorCtrlSample *sample, uint32_t now) {
     }
     sample->thetaE = (lTheta < MOTORCTRL_TWO_PI) ? lTheta : 0.0f;
     sample->thetaEValid = true;
+}
+
+/**
+* @brief  : Turn the three phase currents of this beat into id and iq.
+* @param  : sample This beat, with currents and thetaE filled in.
+* @return : None
+* @note   : JEOS only, every beat, before the state machine, so a trip records them.
+*           The angle belongs to the sampling instant. HOLD, STEP and ALIGN use the
+*           command angle: the vector acting now was written on the previous beat.
+*           Every other mode uses the rotor angle and reports zero without a valid
+*           one. The mode of the last startup request stays in effect in IDLE.
+**/
+static void motorCtrlMeasureDq(stMotorCtrlSample *sample) {
+    const bool lCommandFrame = (gMotorCtrlStartup == eMOTORCTRL_REQUEST_HOLD) ||
+                               (gMotorCtrlStartup == eMOTORCTRL_REQUEST_VOLTAGE_STEP) ||
+                               (gMotorCtrlStartup == eMOTORCTRL_REQUEST_ALIGN);
+    stFocMathAlphaBeta lCurrent;
+    float lSin;
+    float lCos;
+
+    sample->currentDq = (stFocMathDq){0.0f, 0.0f};
+    if (!lCommandFrame && !sample->thetaEValid) {
+        return;
+    }
+    bspCordicSinCos(lCommandFrame ? gMotorCtrlAppliedTheta : sample->thetaE, &lSin, &lCos);
+    /* Both can only fail on a NULL output. */
+    (void)focMathClarke3(sample->current.a, sample->current.b, sample->current.c, &lCurrent);
+    (void)focMathParkSinCos(lCurrent.alpha, lCurrent.beta, lSin, lCos, &sample->currentDq);
 }
 
 /**
@@ -613,7 +644,9 @@ static void motorCtrlAdcHandler(void) {
 
     lSample.theta = 0.0f;
     lSample.ud = 0.0f;
+    lSample.uq = 0.0f;
     motorCtrlEstimateAngle(&lSample, lStart);
+    motorCtrlMeasureDq(&lSample);
     motorCtrlStep(&lSample);
     gMotorCtrlSample = lSample;
     if (gMotorCtrlState == eMOTORCTRL_CALIB) {

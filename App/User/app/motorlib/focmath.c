@@ -61,6 +61,26 @@ int8_t focMathClarke(float ia, float ib, stFocMathAlphaBeta *out) {
 }
 
 /**
+* @brief  : Amplitude-invariant Clarke transform, three-phase form.
+* @param  : ia  Phase A current (A).
+* @param  : ib  Phase B current (A).
+* @param  : ic  Phase C current (A).
+* @param  : out alpha = (2 * ia - ib - ic) / 3, beta = (ib - ic) / sqrt(3).
+* @return : FOCMATH_OK on success, FOCMATH_ERR_NULL on failure.
+* @note   : An offset common to the three phases cancels, and the noise is lower
+*             than in the two-phase form. Task or ISR context.
+**/
+int8_t focMathClarke3(float ia, float ib, float ic, stFocMathAlphaBeta *out) {
+    if (out == NULL) {
+        return FOCMATH_ERR_NULL;
+    }
+
+    out->alpha = (2.0f * ia - ib - ic) * FOCMATH_ONE_THIRD;
+    out->beta = (ib - ic) * FOCMATH_INV_SQRT3;
+    return FOCMATH_OK;
+}
+
+/**
 * @brief  : Amplitude-invariant inverse Clarke transform.
 * @param  : alpha Alpha component.
 * @param  : beta  Beta component.
@@ -87,17 +107,25 @@ int8_t focMathInvClarke(float alpha, float beta, stFocMathAbc *out) {
 * @note   : Task or ISR context.
 **/
 int8_t focMathPark(float alpha, float beta, float theta, stFocMathDq *out) {
-    float lCos;
-    float lSin;
+    return focMathParkSinCos(alpha, beta, sinf(theta), cosf(theta), out);
+}
 
+/**
+* @brief  : Park transform with a known sine and cosine.
+* @param  : alpha  Alpha component.
+* @param  : beta   Beta component.
+* @param  : sine   sin of the electrical angle.
+* @param  : cosine cos of the electrical angle.
+* @param  : out    d = alpha * cos + beta * sin, q = -alpha * sin + beta * cos.
+* @return : FOCMATH_OK on success, FOCMATH_ERR_NULL on failure.
+* @note   : Task or ISR context. The control interrupt takes both from the CORDIC.
+**/
+int8_t focMathParkSinCos(float alpha, float beta, float sine, float cosine, stFocMathDq *out) {
     if (out == NULL) {
         return FOCMATH_ERR_NULL;
     }
-
-    lCos = cosf(theta);
-    lSin = sinf(theta);
-    out->d = alpha * lCos + beta * lSin;
-    out->q = -alpha * lSin + beta * lCos;
+    out->d = alpha * cosine + beta * sine;
+    out->q = -alpha * sine + beta * cosine;
     return FOCMATH_OK;
 }
 
