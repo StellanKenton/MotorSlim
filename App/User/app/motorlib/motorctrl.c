@@ -52,6 +52,7 @@ static volatile stMotorCtrlCurrentStep gMotorCtrlCurrentRequest;   /* Main write
 static stMotorCtrlCurrentStep gMotorCtrlCurrentStep;    /* JEOS only: copied when one of them is taken */
 static stFocPiDq gMotorCtrlPi;                  /* JEOS only: cleared at every RUN entry */
 static volatile bool gMotorCtrlFeedForwardOn = true;    /* Main writes in IDLE with no request pending, JEOS reads */
+static volatile bool gMotorCtrlAngleLeadOn = true;      /* Same access rule */
 static uint32_t gMotorCtrlHoldTicks;            /* JEOS only: completed HOLD, STEP, TORQUE or ALIGN writes */
 static uint32_t gMotorCtrlChargeTicks;          /* JEOS only */
 static float gMotorCtrlAppliedTheta;            /* JEOS only: angle of the last vector written to CCR */
@@ -479,12 +480,14 @@ static void motorCtrlVoltageStep(stMotorCtrlSample *sample) {
 * @return : True after writing the duties, false after a trip with MOTORCTRL_FAULT_FOC.
 * @note   : JEOS only, in RUN. The feedforward takes the references: they carry no
 *           measurement noise and close no second loop. The speed lags by 8 ms, the
-*           integrators supply the rest. No angle lead yet: at 100 electrical Hz the
-*           vector lags by 1.8 degrees.
+*           integrators supply the rest. The voltage acts 50 us after the sample, so
+*           its angle leads theta by the turn of the axis in that time, 1.8 degrees at
+*           100 electrical Hz. The currents stay at theta.
 **/
 static bool motorCtrlRegulate(stMotorCtrlSample *sample, float theta, float omegaE, const stFocMathDq *ref) {
     stFocMathDq lFeedForward = {0.0f, 0.0f};
     stFocMathDq lVoltage;
+    float lVoltageTheta = theta;
 
     if (gMotorCtrlFeedForwardOn &&
         (focPiDqFeedForward(omegaE, ref, MOTORCTRL_MOTOR_LS_H, MOTORCTRL_MOTOR_FLUX_WB, &lFeedForward) != FOCPI_OK)) {
@@ -495,7 +498,12 @@ static bool motorCtrlRegulate(stMotorCtrlSample *sample, float theta, float omeg
         motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
         return false;
     }
-    return motorCtrlApplyVector(sample, theta, lVoltage.d, lVoltage.q);
+    if (gMotorCtrlAngleLeadOn &&
+        (focMathLeadAngle(theta, omegaE, MOTORCTRL_VOLTAGE_DELAY_S, &lVoltageTheta) != FOCMATH_OK)) {
+        motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
+        return false;
+    }
+    return motorCtrlApplyVector(sample, lVoltageTheta, lVoltage.d, lVoltage.q);
 }
 
 /**
@@ -1067,6 +1075,20 @@ int8_t motorCtrlSetFeedForward(bool enable) {
 }
 
 /**
+* @brief  : Turn the angle lead of the current-loop voltage on or off, on after boot.
+* @param  : enable True to write the voltage at the angle the rotor will have reached.
+* @return : MOTORCTRL_OK or MOTORCTRL_ERR_STATE.
+* @note   : Main loop only, in IDLE like motorCtrlSetFeedForward(), so one run has one setting.
+**/
+int8_t motorCtrlSetAngleLead(bool enable) {
+    if ((gMotorCtrlState != eMOTORCTRL_IDLE) || (gMotorCtrlRequest != eMOTORCTRL_REQUEST_NONE)) {
+        return MOTORCTRL_ERR_STATE;
+    }
+    gMotorCtrlAngleLeadOn = enable;
+    return MOTORCTRL_OK;
+}
+
+/**
 * @brief  : Request open-loop rotation from standstill, through CALIB and CHARGE.
 * @param  : targetMilliHz Signed electrical frequency in mHz, negative for reverse.
 * @param  : milliVoltPerHz V/F slope, 0 to MOTORCTRL_SPIN_MV_PER_HZ_MAX; 0 keeps the voltage fixed.
@@ -1248,8 +1270,9 @@ void motorCtrlPrintState(void) {
     if ((uint32_t)lState >= (sizeof(lNames) / sizeof(lNames[0]))) {
         LOG_E(gMotorCtrlTag, "invalid motor state %lu", (unsigned long)lState);
     } else {
-        LOG_I(gMotorCtrlTag, "state=%s fault=0x%02lX feedforward=%s", lNames[lState],
-              (unsigned long)((lState == eMOTORCTRL_FAULT) ? lFault.mask : 0U), gMotorCtrlFeedForwardOn ? "on" : "off");
+        LOG_I(gMotorCtrlTag, "state=%s fault=0x%02lX feedforward=%s lead=%s", lNames[lState],
+              (unsigned long)((lState == eMOTORCTRL_FAULT) ? lFault.mask : 0U), gMotorCtrlFeedForwardOn ? "on" : "off",
+              gMotorCtrlAngleLeadOn ? "on" : "off");
     }
     motorCtrlLogAlignment(lAlignZero, lAlignValid);
     if (lFault.mask == 0U) {

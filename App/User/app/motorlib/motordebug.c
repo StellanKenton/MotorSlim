@@ -359,6 +359,9 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
     if ((strcmp(arguments, "ff on") == 0) || (strcmp(arguments, "ff off") == 0)) {
         return motorDebugShowResult(arguments, motorCtrlSetFeedForward(strcmp(arguments, "ff on") == 0));
     }
+    if ((strcmp(arguments, "lead on") == 0) || (strcmp(arguments, "lead off") == 0)) {
+        return motorDebugShowResult(arguments, motorCtrlSetAngleLead(strcmp(arguments, "lead on") == 0));
+    }
     if (strncmp(arguments, "spin ", strlen("spin ")) == 0) {
         int32_t lMilliHz;
         long lSlope;
@@ -405,7 +408,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "start|align|hold deg mV|step 2mV|cur/iq 2mA|torque mA|ff|spin Hz|stop|clear|adc|offset|cap", motorDebugConsoleMotor
+    "motor", "start|align|hold deg|step mV|cur/iq mA|torque mA|ff/lead|spin Hz|stop|clear|adc|offset|cap", motorDebugConsoleMotor
 };
 #endif
 

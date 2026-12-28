@@ -26,6 +26,7 @@ extern "C" {
 #define FOCMATH_INV_SQRT3               0.577350269f    /* 1 / sqrt(3) */
 #define FOCMATH_SQRT3_OVER_2            0.866025404f    /* sqrt(3) / 2 */
 #define FOCMATH_ONE_THIRD               0.333333333f    /* 1 / 3 */
+#define FOCMATH_TWO_PI                  6.283185307f    /* One turn (rad) */
 
 /* Three-phase quantity: current (A), voltage (V) or duty (0..1) */
 typedef struct {
@@ -53,6 +54,7 @@ int8_t focMathPark(float alpha, float beta, float theta, stFocMathDq *out);
 int8_t focMathParkSinCos(float alpha, float beta, float sine, float cosine, stFocMathDq *out);
 int8_t focMathInvPark(float d, float q, float theta, stFocMathAlphaBeta *out);
 int8_t focMathInvParkSinCos(float d, float q, float sine, float cosine, stFocMathAlphaBeta *out);
+int8_t focMathLeadAngle(float theta, float omegaE, float leadTime, float *out);
 int8_t focMathSvpwm(float alpha, float beta, float vdc, stFocMathAbc *duty);
 
 #ifdef __cplusplus

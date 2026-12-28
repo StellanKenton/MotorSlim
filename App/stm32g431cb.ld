@@ -65,6 +65,7 @@ SECTIONS
         *(.text.focMathClarke3 .text.focMathClarke3.*)
         *(.text.focMathParkSinCos .text.focMathParkSinCos.*)
         *(.text.focMathInvParkSinCos .text.focMathInvParkSinCos.*)
+        *(.text.focMathLeadAngle .text.focMathLeadAngle.*)
         *(.text.focMathSvpwm .text.focMathSvpwm.*)
         *(.text.focMathInvClarkeCalc .text.focMathInvClarkeCalc.*)
         *(.text.focMathClampDuty .text.focMathClampDuty.*)

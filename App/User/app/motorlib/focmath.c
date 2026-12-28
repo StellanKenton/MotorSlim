@@ -162,6 +162,35 @@ int8_t focMathInvParkSinCos(float d, float q, float sine, float cosine, stFocMat
 }
 
 /**
+* @brief  : Angle the rotor reaches a short time after the measured one.
+* @param  : theta    Measured electrical angle in rad, in [0, 2 pi).
+* @param  : omegaE   Electrical speed in rad/s, negative in reverse.
+* @param  : leadTime Time to look ahead in s; the rotor turns less than one turn in it.
+* @param  : out      Angle in rad, in [0, 2 pi).
+* @return : FOCMATH_OK on success, FOCMATH_ERR_NULL when out is NULL.
+* @note   : For the voltage only: the currents belong to the measured angle.
+*           Task or ISR context.
+**/
+int8_t focMathLeadAngle(float theta, float omegaE, float leadTime, float *out) {
+    float lAngle;
+
+    if (out == NULL) {
+        return FOCMATH_ERR_NULL;
+    }
+
+    lAngle = theta + omegaE * leadTime;
+    if (lAngle < 0.0f) {
+        lAngle += FOCMATH_TWO_PI;
+    }
+    if (lAngle >= FOCMATH_TWO_PI) {
+        lAngle -= FOCMATH_TWO_PI;
+    }
+
+    *out = lAngle;
+    return FOCMATH_OK;
+}
+
+/**
 * @brief  : SVPWM by min-max zero-sequence injection.
 * @param  : alpha Alpha voltage (V).
 * @param  : beta  Beta voltage (V).

@@ -65,6 +65,9 @@
 #define MOTORCTRL_ALIGN_MOVE_MAX      190L
 #define MOTORCTRL_ENCODER_MAX_AGE_US  5000U     /* Five nominal AS5600 read periods */
 #define MOTORCTRL_FILTER_DELAY_S      0.000286f /* AS5600 filter only */
+/* From the sample at the peak to the middle of the voltage computed from it:
+   25 us until the valley loads it, plus half of the 50 us it lasts. */
+#define MOTORCTRL_VOLTAGE_DELAY_S     0.00005f
 #define MOTORCTRL_US_PER_S            1000000U
 #define MOTORCTRL_SECONDS_PER_MIN     60.0f
 #define MOTORCTRL_MS_PER_S            1000U
@@ -191,6 +194,7 @@ int8_t motorCtrlRequestCurrentStep(int32_t fromMilliAmp, int32_t toMilliAmp, int
 int8_t motorCtrlRequestIqStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz);
 int8_t motorCtrlRequestTorque(int32_t milliAmp, int32_t bandwidthHz);
 int8_t motorCtrlSetFeedForward(bool enable);
+int8_t motorCtrlSetAngleLead(bool enable);
 int8_t motorCtrlRequestSpin(int32_t targetMilliHz, int32_t milliVoltPerHz);  /* Signed electrical frequency */
 int8_t motorCtrlRequestStop(void);
 int8_t motorCtrlRequestClear(void);
