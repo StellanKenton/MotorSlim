@@ -341,6 +341,16 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
         }
         return motorDebugShowResult(arguments, lResult);
     }
+    if ((strcmp(arguments, "aw on") == 0) || (strcmp(arguments, "aw off") == 0)) {
+        const bool lOn = (strcmp(arguments, "aw on") == 0);
+        const int8_t lResult = motorCtrlRequestAntiWindupTest(lOn);
+
+        if (lResult == MOTORCTRL_OK) {
+            LOG_I(gMotorDebugTag, "anti-windup test requested, anti-windup %s: id %ld -> %ld mA with the voltage limited",
+                  lOn ? "on" : "off", MOTORCTRL_AW_TEST_FROM_MA, MOTORCTRL_AW_TEST_TO_MA);
+        }
+        return motorDebugShowResult(arguments, lResult);
+    }
     if (strncmp(arguments, "torque ", strlen("torque ")) == 0) {
         long lValues[MOTORDEBUG_TORQUE_ARGS];
         int8_t lResult;
@@ -422,7 +432,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "start|align|hold deg|step mV|cur/iq mA|torque mA|ff/lead|if/spin Hz|stop|clear|adc|offset|cap", motorDebugConsoleMotor
+    "motor", "start|align|hold deg|step|cur/iq mA|aw|torque mA|ff/lead|if/spin Hz|stop|clear|adc|offset|cap", motorDebugConsoleMotor
 };
 #endif
 

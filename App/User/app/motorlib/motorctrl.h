@@ -92,6 +92,12 @@
 #define MOTORCTRL_MOTOR_FLUX_WB       0.0035f   /* From the datasheet; I/F at +-50 Hz measured 0.00345 (2026-12-28) */
 /* Same bound as HOLD: a wrong PI at standstill ends at 0.9 A, below the 1.8 A trip. */
 #define MOTORCTRL_CURRENT_LIMIT_V     ((float)MOTORCTRL_HOLD_UD_MAX_MV / (float)MOTORCTRL_MV_PER_V)
+/* Anti-windup test, a CURRENT_STEP that cannot reach its first reference: 0.6 V drives
+   at most 215 mA. Without anti-windup the integrator reaches about 25 V in 50 ms
+   (2026-12-28, worked out from the measured current). */
+#define MOTORCTRL_AW_TEST_LIMIT_V     0.6f
+#define MOTORCTRL_AW_TEST_FROM_MA     250L
+#define MOTORCTRL_AW_TEST_TO_MA       50L
 #define MOTORCTRL_CURRENT_MAX_MA      500L      /* 100 -> 500 mA at 1 kHz needs 2.3 V, below the limit */
 #define MOTORCTRL_IQ_MAX_MA           300L      /* 11 mNm, a hand can hold the rotor against it */
 /* TORQUE: the rotor turns freely. Measured on M1 from standstill: 100 mA reaches the
@@ -185,6 +191,8 @@ typedef struct {
     float toA;              /* Second reference in A */
     float kp;               /* V/A */
     float kiTs;             /* V/A per beat */
+    float limitV;           /* Voltage vector limit: MOTORCTRL_CURRENT_LIMIT_V, or less in the anti-windup test */
+    bool noAntiWindup;      /* Anti-windup test only: integrate on d although the voltage is limited */
 } stMotorCtrlCurrentStep;
 
 #ifdef __cplusplus
@@ -204,6 +212,7 @@ int8_t motorCtrlRequestAlign(void);
 int8_t motorCtrlRequestHold(float thetaRad, int32_t udMilliVolt);
 int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt);
 int8_t motorCtrlRequestCurrentStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz);
+int8_t motorCtrlRequestAntiWindupTest(bool antiWindup);
 int8_t motorCtrlRequestIqStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz);
 int8_t motorCtrlRequestTorque(int32_t milliAmp, int32_t bandwidthHz);
 int8_t motorCtrlRequestCurrentSpin(int32_t targetMilliHz, int32_t milliAmp);  /* Signed electrical frequency */

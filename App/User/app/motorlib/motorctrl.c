@@ -497,7 +497,7 @@ static bool motorCtrlRegulate(stMotorCtrlSample *sample, float theta, float omeg
         motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
         return false;
     }
-    if (focPiDqStep(&gMotorCtrlPi, ref, &sample->currentDq, &lFeedForward, MOTORCTRL_CURRENT_LIMIT_V, &lVoltage) != FOCPI_OK) {
+    if (focPiDqStep(&gMotorCtrlPi, ref, &sample->currentDq, &lFeedForward, gMotorCtrlCurrentStep.limitV, &lVoltage) != FOCPI_OK) {
         motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
         return false;
     }
@@ -526,6 +526,7 @@ static void motorCtrlCurrentStep(stMotorCtrlSample *sample) {
     const bool lIqStep = (gMotorCtrlStartup == eMOTORCTRL_REQUEST_IQ_STEP);
     const float lAmp = lSecond ? gMotorCtrlCurrentStep.toA : gMotorCtrlCurrentStep.fromA;
     const stFocMathDq lRef = {lIqStep ? 0.0f : lAmp, lIqStep ? lAmp : 0.0f};
+    const float lIntegral = gMotorCtrlPi.d.integral;
 
     if (gMotorCtrlHoldTicks >= (2U * MOTORCTRL_STEP_TICKS)) {
         motorCtrlEnter(eMOTORCTRL_IDLE);
@@ -537,6 +538,10 @@ static void motorCtrlCurrentStep(stMotorCtrlSample *sample) {
     }
     if (!motorCtrlRegulate(sample, lIqStep ? sample->thetaE : gMotorCtrlHoldTheta, lIqStep ? sample->omegaE : 0.0f, &lRef)) {
         return;
+    }
+    if (gMotorCtrlCurrentStep.noAntiWindup) {
+        /* Put back what focPiStep() held: a plain integrator that never stops. */
+        gMotorCtrlPi.d.integral = lIntegral + (gMotorCtrlPi.d.kiTs * (lRef.d - sample->currentDq.d));
     }
     if ((gMotorCtrlHoldTicks == MOTORCTRL_STEP_TICKS) && (motorScopeTriggerNow() != SCOPE_OK)) {
         gMotorCtrlHoldCaptureMisses++;
@@ -1044,17 +1049,23 @@ int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt) {
 * @param  : fromMilliAmp First reference in mA, already checked.
 * @param  : toMilliAmp Second reference in mA, already checked.
 * @param  : bandwidthHz Current loop bandwidth in Hz, sets both gains.
+* @param  : holdThetaRad Angle of the first beat for the command-angle modes in rad.
+* @param  : spinStep Signed target phase increment for CURRENT_SPIN.
+* @param  : limitV Limit of the voltage vector length in V.
+* @param  : noAntiWindup True only for the anti-windup test.
 * @return : MOTORCTRL_ERR_BANDWIDTH or the startup request result.
 * @note   : Main loop only.
 **/
 static int8_t motorCtrlPostCurrentStep(eMotorCtrlRequest request, int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz,
-                                       float holdThetaRad, int32_t spinStep) {
+                                       float holdThetaRad, int32_t spinStep, float limitV, bool noAntiWindup) {
     const float lOmegaC = MOTORCTRL_TWO_PI * (float)bandwidthHz;
     const stMotorCtrlCurrentStep lStep = {
         .fromA = (float)fromMilliAmp / (float)MOTORCTRL_MA_PER_A,
         .toA = (float)toMilliAmp / (float)MOTORCTRL_MA_PER_A,
         .kp = MOTORCTRL_MOTOR_LS_H * lOmegaC,
         .kiTs = MOTORCTRL_MOTOR_RS_OHM * lOmegaC / (float)BSPPWM_PERIOD_HZ,
+        .limitV = limitV,
+        .noAntiWindup = noAntiWindup,
     };
 
     if ((bandwidthHz < MOTORCTRL_CURRENT_BW_MIN_HZ) || (bandwidthHz > MOTORCTRL_CURRENT_BW_MAX_HZ)) {
@@ -1078,7 +1089,21 @@ int8_t motorCtrlRequestCurrentStep(int32_t fromMilliAmp, int32_t toMilliAmp, int
         (toMilliAmp <= 0L) || (toMilliAmp > MOTORCTRL_CURRENT_MAX_MA)) {
         return MOTORCTRL_ERR_CURRENT;
     }
-    return motorCtrlPostCurrentStep(eMOTORCTRL_REQUEST_CURRENT_STEP, fromMilliAmp, toMilliAmp, bandwidthHz, 0.0f, 0);
+    return motorCtrlPostCurrentStep(eMOTORCTRL_REQUEST_CURRENT_STEP, fromMilliAmp, toMilliAmp, bandwidthHz, 0.0f, 0,
+                                    MOTORCTRL_CURRENT_LIMIT_V, false);
+}
+
+/**
+* @brief  : Post the anti-windup test: an id step down from a reference the voltage cannot reach.
+* @param  : antiWindup False to let the d integrator run on while the voltage is limited.
+* @return : Startup request result.
+* @note   : Main loop only. The same as motorCtrlRequestCurrentStep() with the fixed
+*           MOTORCTRL_AW_TEST_* values. The voltage limit keeps the current below 215 mA in
+*           both cases. The setting ends with the run: every other request has anti-windup.
+**/
+int8_t motorCtrlRequestAntiWindupTest(bool antiWindup) {
+    return motorCtrlPostCurrentStep(eMOTORCTRL_REQUEST_CURRENT_STEP, MOTORCTRL_AW_TEST_FROM_MA, MOTORCTRL_AW_TEST_TO_MA,
+                                    MOTORCTRL_CURRENT_BW_HZ, 0.0f, 0, MOTORCTRL_AW_TEST_LIMIT_V, !antiWindup);
 }
 
 /**
@@ -1102,7 +1127,8 @@ int8_t motorCtrlRequestIqStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t 
     if (!motorCtrlAlignRead(&lAngle)) {
         return MOTORCTRL_ERR_ENCODER;
     }
-    return motorCtrlPostCurrentStep(eMOTORCTRL_REQUEST_IQ_STEP, fromMilliAmp, toMilliAmp, bandwidthHz, 0.0f, 0);
+    return motorCtrlPostCurrentStep(eMOTORCTRL_REQUEST_IQ_STEP, fromMilliAmp, toMilliAmp, bandwidthHz, 0.0f, 0,
+                                    MOTORCTRL_CURRENT_LIMIT_V, false);
 }
 
 /**
@@ -1123,7 +1149,8 @@ int8_t motorCtrlRequestTorque(int32_t milliAmp, int32_t bandwidthHz) {
     if (!motorCtrlAlignRead(&lAngle)) {
         return MOTORCTRL_ERR_ENCODER;
     }
-    return motorCtrlPostCurrentStep(eMOTORCTRL_REQUEST_TORQUE, milliAmp, milliAmp, bandwidthHz, 0.0f, 0);
+    return motorCtrlPostCurrentStep(eMOTORCTRL_REQUEST_TORQUE, milliAmp, milliAmp, bandwidthHz, 0.0f, 0,
+                                    MOTORCTRL_CURRENT_LIMIT_V, false);
 }
 
 /**
@@ -1150,7 +1177,7 @@ int8_t motorCtrlRequestCurrentSpin(int32_t targetMilliHz, int32_t milliAmp) {
         return MOTORCTRL_ERR_ENCODER;
     }
     return motorCtrlPostCurrentStep(eMOTORCTRL_REQUEST_CURRENT_SPIN, milliAmp, milliAmp, MOTORCTRL_CURRENT_BW_HZ,
-                                    MOTORCTRL_TWO_PI * 0.25f, targetMilliHz * lCountsPerMilliHz);
+                                    MOTORCTRL_TWO_PI * 0.25f, targetMilliHz * lCountsPerMilliHz, MOTORCTRL_CURRENT_LIMIT_V, false);
 }
 
 /**
