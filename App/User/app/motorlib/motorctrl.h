@@ -45,6 +45,7 @@
 #define MOTORCTRL_ERR_BANDWIDTH       (-28)     /* Outside MOTORCTRL_CURRENT_BW_* or MOTORCTRL_SPEED_BW_* */
 #define MOTORCTRL_ERR_SPEED           (-29)     /* Beyond +-MOTORCTRL_SPEED_MAX_RPM */
 #define MOTORCTRL_ERR_RAMP            (-30)     /* Outside MOTORCTRL_SPEED_RAMP_MIN_RPM_S to _MAX_RPM_S */
+#define MOTORCTRL_ERR_POSITION        (-31)     /* Beyond +-MOTORCTRL_POS_MAX_DEG */
 
 /* M1 with AS5600 DIR low. The zero is fixed: spinning at +50 and -50 Hz gave 9.1 degrees
    on two days (2026-12-23 and 12-28), while a single ALIGN was off by up to 4.5. It
@@ -74,6 +75,7 @@
 #define MOTORCTRL_MS_PER_S            1000U
 #define MOTORCTRL_MRAD_PER_RAD        1000.0f
 #define MOTORCTRL_MDEG_PER_TURN       360000.0f
+#define MOTORCTRL_DEG_PER_TURN        360.0f
 
 /* Calibration takes 51 ms and a rotor coasts down from 100 Hz in about 0.3 s. After this
    the request is dropped, so that a bus that comes back later cannot start the motor. */
@@ -129,6 +131,17 @@
 #define MOTORCTRL_SPEED_RAMP_RPM_S    5000L     /* Needs 49 mA, and friction 28 mA */
 #define MOTORCTRL_SPEED_RAMP_MIN_RPM_S 1000L
 #define MOTORCTRL_SPEED_RAMP_MAX_RPM_S 50000L
+/* POSITION: trapezoid planner and position loop around the speed loop (S5). Each loop is
+   4 times slower than the one inside it or more: 5, 20 and 500 Hz. */
+#define MOTORCTRL_POS_MAX_DEG         3600L     /* 10 turns either way from where the loop started */
+#define MOTORCTRL_POS_BW_HZ           5L
+#define MOTORCTRL_POS_SPEED_BW_HZ     20L
+#define MOTORCTRL_POS_PLAN_RPM        300L
+#define MOTORCTRL_POS_PLAN_RPM_S      5000L     /* Needs 49 mA, and friction 28 mA */
+#define MOTORCTRL_POS_COMMAND_RPM_S   50000L    /* Ramp of the speed loop, must not slow the planner down */
+/* Limit of the speed command: 300 for the plan, 100 to catch up. Without it a rotor held
+   720 degrees behind and let go reaches the overspeed trip (simulated). */
+#define MOTORCTRL_POS_COMMAND_MAX_RPM 400L
 #define MOTORCTRL_SPIN_RAMP_HZ_S      5L        /* Electrical Hz per second */
 /* SPIN V/F slope: 2*pi * 0.0035 Wb = 22 mV per electrical Hz cancels the back-EMF (2804). */
 #define MOTORCTRL_SPIN_MV_PER_HZ      22L
@@ -183,6 +196,7 @@ typedef enum {
     eMOTORCTRL_REQUEST_TORQUE,          /* Constant iq at the rotor angle */
     eMOTORCTRL_REQUEST_CURRENT_SPIN,    /* I/F: constant id at a commanded turning angle */
     eMOTORCTRL_REQUEST_SPEED,           /* Speed loop, iq at the rotor angle */
+    eMOTORCTRL_REQUEST_POSITION,        /* Position loop around the speed loop */
     eMOTORCTRL_REQUEST_STOP,
     eMOTORCTRL_REQUEST_CLEAR,
     eMOTORCTRL_REQUEST_ALIGN
@@ -210,8 +224,8 @@ typedef struct {
 } stMotorCtrlFault;
 
 /* Arguments of CURRENT_STEP and CURRENT_SPIN (d axis), IQ_STEP and TORQUE (q axis); the
-   other axis is kept at zero. TORQUE and CURRENT_SPIN use only fromA. SPEED uses neither
-   reference, its speed loop sets iq. The gains apply to both axes and use the L measured on the d axis. The q steps
+   other axis is kept at zero. TORQUE and CURRENT_SPIN use only fromA. SPEED and POSITION
+   use neither reference, their speed loop sets iq. The gains apply to both axes and use the L measured on the d axis. The q steps
    fit a larger L (0.9 to 1.1 mH, not measured directly), overshoot stays below 3 %. */
 typedef struct {
     float fromA;            /* First reference in A */
@@ -244,6 +258,7 @@ int8_t motorCtrlRequestIqStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t 
 int8_t motorCtrlRequestTorque(int32_t milliAmp, int32_t bandwidthHz);
 int8_t motorCtrlRequestCurrentSpin(int32_t targetMilliHz, int32_t milliAmp);  /* Signed electrical frequency */
 int8_t motorCtrlRequestSpeed(int32_t rpm, int32_t bandwidthHz);     /* Also changes the target of a running speed loop */
+int8_t motorCtrlRequestPosition(int32_t degrees);   /* From the start angle, also changes the target of a running position loop */
 int8_t motorCtrlSetSpeedLimit(int32_t milliAmp, int32_t rampRpmPerS);   /* IDLE only, for the next speed loop */
 int8_t motorCtrlSetFeedForward(bool enable);
 int8_t motorCtrlSetAngleLead(bool enable);

@@ -31,6 +31,7 @@
 #include "bspcordic.h"
 #include "bsppwm.h"
 #include "bsptick.h"
+#include "focpos.h"
 #include "focspeed.h"
 #include "log.h"
 #include "motorprotect.h"
@@ -78,6 +79,13 @@ static uint32_t gMotorCtrlSpeedSequence;            /* JEOS only: last AS5600 se
 static volatile float gMotorCtrlSpeedMeas;          /* JEOS writes, main prints */
 static volatile float gMotorCtrlSpeedCommand;       /* JEOS writes, main prints: output of the ramp */
 static volatile float gMotorCtrlSpeedIqRef;         /* JEOS writes, main prints: A, kept until the next angle */
+
+/* Position loop, mechanical rad from the angle where RUN started, signs like the speed loop. */
+static volatile float gMotorCtrlPosTarget;          /* Single aligned word, main writes at any time, JEOS reads */
+static stFocPos gMotorCtrlPos;                      /* JEOS only, limits and kPos set in motorCtrlInit() */
+static int32_t gMotorCtrlPosZero;                   /* JEOS only: sensor counts at angle 0 */
+static volatile float gMotorCtrlPosPlan;            /* JEOS writes, main prints */
+static volatile float gMotorCtrlPosMeas;            /* JEOS writes, main prints */
 
 /* With Fs beats/s, one turn is Fs^2 counts. A step of Fs counts/beat
    means 1 Hz, so adding 5 to the step each beat gives exactly 5 Hz/s. */
@@ -600,7 +608,7 @@ static void motorCtrlTorque(stMotorCtrlSample *sample) {
 * @brief  : Feed the speed estimate of the speed loop with a new angle.
 * @param  : sample This beat, tells whether the latest angle is fresh.
 * @return : True once per new angle, about every millisecond.
-* @note   : JEOS only, in CALIB, CHARGE and RUN of SPEED, so the window is full when the
+* @note   : JEOS only, in CALIB, CHARGE and RUN of SPEED and POSITION, so the window is full when the
 *           loop starts. The sensor task gets the same angle up to 1 ms later. The encoder
 *           direction is applied here and nowhere else in the speed loop.
 **/
@@ -652,7 +660,45 @@ static bool motorCtrlSpeedLoop(const stMotorCtrlSample *sample) {
 }
 
 /**
-* @brief  : Keep the rotor at the target speed: speed loop once per angle, current loop every beat.
+* @brief  : Run the position loop if there is a new angle, else keep its iq reference.
+* @param  : sample This beat, with a valid angle.
+* @return : False if the position loop rejected its input.
+* @note   : JEOS only, in RUN. The first angle of RUN becomes angle 0; until it arrives, 1 ms
+*           at most, iq stays at 0. The angle counts turns: a step between two reads is
+*           taken the shortest way, so it must stay below half a turn (30000 rpm at 1 kHz).
+**/
+MOTORCTRL_FLASH_CODE static bool motorCtrlPositionLoop(const stMotorCtrlSample *sample) {
+    const float lRadPerCount = (float)MOTORCTRL_ENCODER_DIR * (MOTORCTRL_TWO_PI / (float)ROTORSPEED_COUNTS_PER_REV);
+    const bool lFirst = (gMotorCtrlHoldTicks == 0U);
+    float lMeas;
+    float lIqRef;
+
+    if (lFirst) {
+        gMotorCtrlSpeedIqRef = 0.0f;
+    }
+    if (!motorCtrlMeasureSpeed(sample)) {
+        return true;
+    }
+    if (lFirst) {
+        gMotorCtrlHoldTicks = 1U;
+        gMotorCtrlPosZero = rotorSpeedGetPosition(&gMotorCtrlRotorSpeed);
+        if (focPosStart(&gMotorCtrlPos, 0.0f, gMotorCtrlSpeedMeas) != FOCPOS_OK) {
+            return false;
+        }
+    }
+    lMeas = (float)(rotorSpeedGetPosition(&gMotorCtrlRotorSpeed) - gMotorCtrlPosZero) * lRadPerCount;
+    if (focPosStep(&gMotorCtrlPos, gMotorCtrlPosTarget, lMeas, gMotorCtrlSpeedMeas, &lIqRef) != FOCPOS_OK) {
+        return false;
+    }
+    gMotorCtrlPosPlan = gMotorCtrlPos.planner.position;
+    gMotorCtrlPosMeas = lMeas;
+    gMotorCtrlSpeedCommand = gMotorCtrlPos.speed.ramp.value;
+    gMotorCtrlSpeedIqRef = lIqRef;
+    return true;
+}
+
+/**
+* @brief  : Keep the rotor at the target speed or angle: outer loops once per angle, current loop every beat.
 * @param  : sample This beat, with currentDq measured at the rotor angle.
 * @return : None
 * @note   : JEOS only, in RUN, until STOP or a trip. Without a valid angle it trips on the
@@ -662,12 +708,14 @@ static bool motorCtrlSpeedLoop(const stMotorCtrlSample *sample) {
 **/
 static void motorCtrlSpeedRun(stMotorCtrlSample *sample) {
     stFocMathDq lRef = {0.0f, 0.0f};
+    bool lOk;
 
     if (!sample->thetaEValid) {
         motorCtrlTrip(MOTORCTRL_FAULT_ENCODER, sample);
         return;
     }
-    if (!motorCtrlSpeedLoop(sample)) {
+    lOk = (gMotorCtrlStartup == eMOTORCTRL_REQUEST_POSITION) ? motorCtrlPositionLoop(sample) : motorCtrlSpeedLoop(sample);
+    if (!lOk) {
         motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
         return;
     }
@@ -821,7 +869,7 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
             return;
         }
     }
-    if ((gMotorCtrlStartup == eMOTORCTRL_REQUEST_SPEED) &&
+    if (((gMotorCtrlStartup == eMOTORCTRL_REQUEST_SPEED) || (gMotorCtrlStartup == eMOTORCTRL_REQUEST_POSITION)) &&
         ((gMotorCtrlState == eMOTORCTRL_CALIB) || (gMotorCtrlState == eMOTORCTRL_CHARGE))) {
         (void)motorCtrlMeasureSpeed(sample);        /* Fill the window before RUN needs it */
     }
@@ -832,7 +880,7 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
             (lRequest == eMOTORCTRL_REQUEST_SPIN) || (lRequest == eMOTORCTRL_REQUEST_VOLTAGE_STEP) ||
             (lRequest == eMOTORCTRL_REQUEST_CURRENT_STEP) || (lRequest == eMOTORCTRL_REQUEST_IQ_STEP) ||
             (lRequest == eMOTORCTRL_REQUEST_TORQUE) || (lRequest == eMOTORCTRL_REQUEST_CURRENT_SPIN) ||
-            (lRequest == eMOTORCTRL_REQUEST_SPEED) ||
+            (lRequest == eMOTORCTRL_REQUEST_SPEED) || (lRequest == eMOTORCTRL_REQUEST_POSITION) ||
             (lRequest == eMOTORCTRL_REQUEST_ALIGN) || (lRequest == eMOTORCTRL_REQUEST_OFFSET)) {
             gMotorCtrlStartup = lRequest;
             gMotorCtrlPrepMs = bspTickGetMs();
@@ -845,18 +893,20 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
                 gMotorCtrlStepUd = gMotorCtrlStepUdRequest;
             } else if ((lRequest == eMOTORCTRL_REQUEST_CURRENT_STEP) || (lRequest == eMOTORCTRL_REQUEST_IQ_STEP) ||
                        (lRequest == eMOTORCTRL_REQUEST_TORQUE) || (lRequest == eMOTORCTRL_REQUEST_CURRENT_SPIN) ||
-                       (lRequest == eMOTORCTRL_REQUEST_SPEED)) {
+                       (lRequest == eMOTORCTRL_REQUEST_SPEED) || (lRequest == eMOTORCTRL_REQUEST_POSITION)) {
                 gMotorCtrlHoldTheta = gMotorCtrlHoldThetaRequest;
                 gMotorCtrlSpinTargetStep = gMotorCtrlSpinStepRequest;   /* CURRENT_SPIN only */
                 gMotorCtrlCurrentStep = gMotorCtrlCurrentRequest;
                 gMotorCtrlPi.d.kp = gMotorCtrlCurrentStep.kp;
                 gMotorCtrlPi.d.kiTs = gMotorCtrlCurrentStep.kiTs;
                 gMotorCtrlPi.q = gMotorCtrlPi.d;    /* RUN entry clears both integrators */
-                if (lRequest == eMOTORCTRL_REQUEST_SPEED) {
-                    gMotorCtrlSpeed.pi.kp = gMotorCtrlSpeedKpRequest;
-                    gMotorCtrlSpeed.pi.kiTs = gMotorCtrlSpeedKiTsRequest;
-                    gMotorCtrlSpeed.iqMax = gMotorCtrlSpeedIqMaxRequest;
-                    gMotorCtrlSpeed.ramp.maxStep = gMotorCtrlSpeedMaxStepRequest;
+                if ((lRequest == eMOTORCTRL_REQUEST_SPEED) || (lRequest == eMOTORCTRL_REQUEST_POSITION)) {
+                    stFocSpeed *const lSpeed = (lRequest == eMOTORCTRL_REQUEST_SPEED) ? &gMotorCtrlSpeed : &gMotorCtrlPos.speed;
+
+                    lSpeed->pi.kp = gMotorCtrlSpeedKpRequest;
+                    lSpeed->pi.kiTs = gMotorCtrlSpeedKiTsRequest;
+                    lSpeed->iqMax = gMotorCtrlSpeedIqMaxRequest;
+                    gMotorCtrlSpeed.ramp.maxStep = gMotorCtrlSpeedMaxStepRequest;   /* POSITION keeps its own */
                     rotorSpeedReset(&gMotorCtrlRotorSpeed);
                 }
             }
@@ -901,7 +951,8 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
         case eMOTORCTRL_REQUEST_TORQUE:
             motorCtrlTorque(sample);
             break;
-        case eMOTORCTRL_REQUEST_SPEED:
+        case eMOTORCTRL_REQUEST_SPEED:          /* Fall through: one function, two outer loops */
+        case eMOTORCTRL_REQUEST_POSITION:
             motorCtrlSpeedRun(sample);
             break;
         case eMOTORCTRL_REQUEST_SPIN:
@@ -989,6 +1040,7 @@ static void motorCtrlAdcHandler(void) {
 **/
 void motorCtrlInit(void) {
     const float lVddaV = (float)bspAdcGetVddaMv() / MOTORCTRL_MV_PER_V;
+    const float lRadPerSPerRpm = MOTORCTRL_TWO_PI / MOTORCTRL_SECONDS_PER_MIN;
 
     gMotorCtrlSecondsPerCycle = 1.0f / (float)SystemCoreClock;
     gMotorCtrlMaxAgeCycles = (SystemCoreClock / MOTORCTRL_US_PER_S) * MOTORCTRL_ENCODER_MAX_AGE_US;
@@ -996,6 +1048,13 @@ void motorCtrlInit(void) {
     gMotorCtrlAmpsPerCount = lVddaV / MOTORCTRL_ADC_FULL_SCALE / (MOTORCTRL_SHUNT_OHM * MOTORCTRL_CURRENT_GAIN);
     gMotorCtrlSpeed.accelGain = MOTORCTRL_MOTOR_J_KGM2 / (MOTORCTRL_MOTOR_KT * MOTORCTRL_SPEED_PERIOD_S);
     (void)motorCtrlSetSpeedLimit(MOTORCTRL_SPEED_IQ_MA, MOTORCTRL_SPEED_RAMP_RPM_S);   /* Cannot fail in IDLE */
+    gMotorCtrlPos.speed.accelGain = gMotorCtrlSpeed.accelGain;
+    gMotorCtrlPos.speed.ramp.maxStep = (float)MOTORCTRL_POS_COMMAND_RPM_S * lRadPerSPerRpm * MOTORCTRL_SPEED_PERIOD_S;
+    gMotorCtrlPos.planner.maxSpeed = (float)MOTORCTRL_POS_PLAN_RPM * lRadPerSPerRpm;
+    gMotorCtrlPos.planner.maxStep = (float)MOTORCTRL_POS_PLAN_RPM_S * lRadPerSPerRpm * MOTORCTRL_SPEED_PERIOD_S;
+    gMotorCtrlPos.planner.period = MOTORCTRL_SPEED_PERIOD_S;
+    gMotorCtrlPos.kPos = MOTORCTRL_TWO_PI * (float)MOTORCTRL_POS_BW_HZ;
+    gMotorCtrlPos.maxCommand = (float)MOTORCTRL_POS_COMMAND_MAX_RPM * lRadPerSPerRpm;
     rotorSpeedInit(&gMotorCtrlRotorSpeed, SystemCoreClock);
     bspCordicInit();
     motorScopeInit();
@@ -1179,7 +1238,7 @@ int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt) {
 
 /**
 * @brief  : Turn the bandwidth into gains and post a current-loop request.
-* @param  : request CURRENT_STEP, IQ_STEP, TORQUE, CURRENT_SPIN or SPEED.
+* @param  : request CURRENT_STEP, IQ_STEP, TORQUE, CURRENT_SPIN, SPEED or POSITION.
 * @param  : fromMilliAmp First reference in mA, already checked.
 * @param  : toMilliAmp Second reference in mA, already checked.
 * @param  : bandwidthHz Current loop bandwidth in Hz, sets both gains.
@@ -1315,6 +1374,23 @@ int8_t motorCtrlRequestCurrentSpin(int32_t targetMilliHz, int32_t milliAmp) {
 }
 
 /**
+* @brief  : Post a mode with a speed loop after setting the gains of that loop.
+* @param  : request SPEED or POSITION, its target already written.
+* @param  : bandwidthHz Speed loop bandwidth in Hz, already checked.
+* @return : Startup request result.
+* @note   : Main loop only, in IDLE with no request pending: JEOS reads the gains when it
+*           takes the request.
+**/
+static int8_t motorCtrlPostSpeedLoop(eMotorCtrlRequest request, int32_t bandwidthHz) {
+    const float lOmegaC = MOTORCTRL_TWO_PI * (float)bandwidthHz;
+    const float lKp = MOTORCTRL_MOTOR_J_KGM2 * lOmegaC / MOTORCTRL_MOTOR_KT;
+
+    gMotorCtrlSpeedKpRequest = lKp;
+    gMotorCtrlSpeedKiTsRequest = lKp * (lOmegaC / MOTORCTRL_SPEED_KI_DIVIDER) * MOTORCTRL_SPEED_PERIOD_S;
+    return motorCtrlPostCurrentStep(request, 0, 0, MOTORCTRL_CURRENT_BW_HZ, 0.0f, 0, MOTORCTRL_CURRENT_LIMIT_V, false);
+}
+
+/**
 * @brief  : Start the speed loop through CALIB and CHARGE, or change the target of a running one.
 * @param  : rpm Target speed in mechanical rpm, within +-MOTORCTRL_SPEED_MAX_RPM. Positive turns
 *           the way a positive iq does; 0 regulates to standstill.
@@ -1327,8 +1403,6 @@ int8_t motorCtrlRequestCurrentSpin(int32_t targetMilliHz, int32_t milliAmp) {
 **/
 int8_t motorCtrlRequestSpeed(int32_t rpm, int32_t bandwidthHz) {
     const float lTarget = (float)rpm * (MOTORCTRL_TWO_PI / MOTORCTRL_SECONDS_PER_MIN);
-    const float lOmegaC = MOTORCTRL_TWO_PI * (float)((bandwidthHz == 0) ? MOTORCTRL_SPEED_BW_HZ : bandwidthHz);
-    const float lKp = MOTORCTRL_MOTOR_J_KGM2 * lOmegaC / MOTORCTRL_MOTOR_KT;
     stAs5600Sample lAngle;
 
     if ((rpm < -MOTORCTRL_SPEED_MAX_RPM) || (rpm > MOTORCTRL_SPEED_MAX_RPM)) {
@@ -1348,14 +1422,42 @@ int8_t motorCtrlRequestSpeed(int32_t rpm, int32_t bandwidthHz) {
         return MOTORCTRL_ERR_ENCODER;
     }
     gMotorCtrlSpeedTarget = lTarget;
-    gMotorCtrlSpeedKpRequest = lKp;
-    gMotorCtrlSpeedKiTsRequest = lKp * (lOmegaC / MOTORCTRL_SPEED_KI_DIVIDER) * MOTORCTRL_SPEED_PERIOD_S;
-    return motorCtrlPostCurrentStep(eMOTORCTRL_REQUEST_SPEED, 0, 0, MOTORCTRL_CURRENT_BW_HZ, 0.0f, 0,
-                                    MOTORCTRL_CURRENT_LIMIT_V, false);
+    return motorCtrlPostSpeedLoop(eMOTORCTRL_REQUEST_SPEED, (bandwidthHz == 0) ? MOTORCTRL_SPEED_BW_HZ : bandwidthHz);
 }
 
 /**
-* @brief  : Set the iq limit and the ramp of the next speed loop.
+* @brief  : Start the position loop through CALIB and CHARGE, or change the target of a running one.
+* @param  : degrees Target angle in whole mechanical degrees, within +-MOTORCTRL_POS_MAX_DEG,
+*           from the angle where RUN started. Positive the way a positive iq turns the rotor.
+* @return : MOTORCTRL_ERR_POSITION, MOTORCTRL_ERR_ENCODER, MOTORCTRL_ERR_STATE or the
+*           startup request result.
+* @note   : Main loop only, same rules as motorCtrlRequestSpeed(). A running loop keeps its
+*           angle 0, a new start sets it again. The iq limit of motorCtrlSetSpeedLimit()
+*           applies, its ramp does not.
+**/
+int8_t motorCtrlRequestPosition(int32_t degrees) {
+    const float lTarget = (float)degrees * (MOTORCTRL_TWO_PI / MOTORCTRL_DEG_PER_TURN);
+    stAs5600Sample lAngle;
+
+    if ((degrees < -MOTORCTRL_POS_MAX_DEG) || (degrees > MOTORCTRL_POS_MAX_DEG)) {
+        return MOTORCTRL_ERR_POSITION;
+    }
+    if (motorCtrlIsActive(gMotorCtrlState) && (gMotorCtrlPosted == eMOTORCTRL_REQUEST_POSITION)) {
+        gMotorCtrlPosTarget = lTarget;
+        return MOTORCTRL_OK;
+    }
+    if ((gMotorCtrlState != eMOTORCTRL_IDLE) || (gMotorCtrlRequest != eMOTORCTRL_REQUEST_NONE)) {
+        return MOTORCTRL_ERR_STATE;
+    }
+    if (!motorCtrlAlignRead(&lAngle)) {
+        return MOTORCTRL_ERR_ENCODER;
+    }
+    gMotorCtrlPosTarget = lTarget;
+    return motorCtrlPostSpeedLoop(eMOTORCTRL_REQUEST_POSITION, MOTORCTRL_POS_SPEED_BW_HZ);
+}
+
+/**
+* @brief  : Set the iq limit and the ramp of the next speed loop. The position loop takes only the limit.
 * @param  : milliAmp Limit of the iq reference, MOTORCTRL_SPEED_IQ_MIN_MA to _MAX_MA.
 * @param  : rampRpmPerS Ramp of the speed command for both directions,
 *           MOTORCTRL_SPEED_RAMP_MIN_RPM_S to _MAX_RPM_S.
@@ -1628,6 +1730,13 @@ void motorCtrlPrintState(void) {
         LOG_I(gMotorCtrlTag, "speed target=%ld command=%ld measured=%ld rpm, iq reference=%ld mA",
               lroundf(gMotorCtrlSpeedTarget * lRpm), lroundf(gMotorCtrlSpeedCommand * lRpm),
               lroundf(gMotorCtrlSpeedMeas * lRpm), lroundf(gMotorCtrlSpeedIqRef * (float)MOTORCTRL_MA_PER_A));
+    }
+    if ((lState == eMOTORCTRL_RUN) && (gMotorCtrlPosted == eMOTORCTRL_REQUEST_POSITION)) {
+        const float lMdeg = MOTORCTRL_MDEG_PER_TURN / MOTORCTRL_TWO_PI;
+
+        LOG_I(gMotorCtrlTag, "position target=%ld plan=%ld measured=%ld mdeg, iq reference=%ld mA",
+              lroundf(gMotorCtrlPosTarget * lMdeg), lroundf(gMotorCtrlPosPlan * lMdeg),
+              lroundf(gMotorCtrlPosMeas * lMdeg), lroundf(gMotorCtrlSpeedIqRef * (float)MOTORCTRL_MA_PER_A));
     }
     motorCtrlLogAlignment(lAlignZero, lAlignValid);
     if (lFault.mask == 0U) {

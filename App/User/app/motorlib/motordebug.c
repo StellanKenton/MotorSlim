@@ -100,6 +100,9 @@ static int8_t motorDebugError(const char *command, int8_t result) {
     case MOTORCTRL_ERR_RAMP:
         lReason = "rpm/s outside MOTORCTRL_SPEED_RAMP_MIN_RPM_S to _MAX_RPM_S";
         break;
+    case MOTORCTRL_ERR_POSITION:
+        lReason = "degrees beyond MOTORCTRL_POS_MAX_DEG";
+        break;
     case MOTORCTRL_ERR_ADC_START:
         lReason = "ADC start failed";
         break;
@@ -169,6 +172,24 @@ static bool motorDebugParseHold(const char *text, long *degrees, long *milliVolt
         *milliVolt = strtol(lVoltage, &lEnd, MOTORDEBUG_DECIMAL_BASE);
     }
     return (*lEnd == '\0') && (*degrees >= -MOTORDEBUG_HOLD_DEG_LIMIT) && (*degrees <= MOTORDEBUG_HOLD_DEG_LIMIT);
+}
+
+/**
+* @brief  : Parse the angle of "motor pos <deg>".
+* @param  : text Text after "pos ".
+* @param  : degrees Parsed angle.
+* @return : True for exactly one whole number, with or without a minus sign.
+* @note   : motorCtrlRequestPosition() checks the range.
+**/
+static bool motorDebugParsePosition(const char *text, long *degrees) {
+    const char *lDigit = (*text == '-') ? &text[1] : text;
+    char *lEnd;
+
+    if ((*lDigit < '0') || (*lDigit > '9')) {
+        return false;
+    }
+    *degrees = strtol(text, &lEnd, MOTORDEBUG_DECIMAL_BASE);
+    return *lEnd == '\0';
 }
 
 /**
@@ -387,6 +408,19 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
         }
         return motorDebugShowResult(arguments, lResult);
     }
+    if (strncmp(arguments, "pos ", strlen("pos ")) == 0) {
+        long lDeg;
+        int8_t lResult;
+
+        if (!motorDebugParsePosition(&arguments[strlen("pos ")], &lDeg)) {
+            return CONSOLE_STATUS_INVALID_ARGUMENT;
+        }
+        lResult = motorCtrlRequestPosition((int32_t)lDeg);
+        if (lResult == MOTORCTRL_OK) {
+            LOG_I(gMotorDebugTag, "position target %ld deg from the start angle, until stop or a trip", lDeg);
+        }
+        return motorDebugShowResult(arguments, lResult);
+    }
     if (strncmp(arguments, "limit ", strlen("limit ")) == 0) {
         long lValues[MOTORDEBUG_LIMIT_ARGS];
 
@@ -472,7 +506,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "start|align|hold deg|step|cur/iq mA|aw|torque mA|speed rpm|limit mA|ff/lead|if/spin Hz|stop|clear|adc|offset|cap|raw", motorDebugConsoleMotor
+    "motor", "start|align|hold deg|step|cur/iq mA|aw|torque mA|speed rpm|pos deg|limit mA|ff/lead|if/spin Hz|stop|clear|adc|offset|cap|raw", motorDebugConsoleMotor
 };
 #endif
 

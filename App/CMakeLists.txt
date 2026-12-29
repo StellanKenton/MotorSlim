@@ -82,6 +82,7 @@ set(USER_SOURCES
     ${USER_DIR}/app/motorlib/focdebug.c
     ${USER_DIR}/app/motorlib/focmath.c
     ${USER_DIR}/app/motorlib/focpi.c
+    ${USER_DIR}/app/motorlib/focpos.c
     ${USER_DIR}/app/motorlib/focspeed.c
     ${USER_DIR}/app/motorlib/motorctrl.c
     ${USER_DIR}/app/motorlib/motordebug.c
