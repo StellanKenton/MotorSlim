@@ -13,6 +13,8 @@
 *             - The main loop publishes ADC offsets with IRQs masked.
 *             - JEOS owns the ALIGN window and its result. The electrical zero in
 *               use is a constant; ALIGN only checks it.
+*             - JEOS owns the speed loop and its own speed estimate, both run once
+*               per new angle. The main loop writes only the target speed.
 * @author   : Stellan
 * @date     : 2026-12-16
 * @version  :
@@ -29,11 +31,13 @@
 #include "bspcordic.h"
 #include "bsppwm.h"
 #include "bsptick.h"
+#include "focspeed.h"
 #include "log.h"
 #include "motorprotect.h"
 #include "motorscope.h"
 #include "motorstats.h"
 #include "motortiming.h"
+#include "rotorspeed.h"
 #include "scope.h"
 #include "sensortask.h"
 
@@ -59,6 +63,19 @@ static uint32_t gMotorCtrlChargeTicks;          /* JEOS only */
 static uint32_t gMotorCtrlPrepMs;               /* JEOS only: when the startup request was taken */
 static float gMotorCtrlFrameTheta;              /* JEOS only: d axis of the coming sample in the command-angle modes */
 static uint32_t gMotorCtrlLostTicks;            /* JEOS only: beats in a row with the I/F rotor out of step */
+static eMotorCtrlRequest gMotorCtrlPosted = eMOTORCTRL_REQUEST_NONE;    /* Main only: last accepted startup request */
+
+/* Speed loop, mechanical rad/s, positive when a positive iq accelerates the rotor. */
+_Static_assert(SENSORTASK_PERIOD_MS == 1U, "MOTORCTRL_SPEED_PERIOD_S is one angle read");
+static volatile float gMotorCtrlSpeedTarget;        /* Single aligned word, main writes at any time, JEOS reads */
+static volatile float gMotorCtrlSpeedKpRequest;     /* Main writes in IDLE before posting SPEED */
+static volatile float gMotorCtrlSpeedKiTsRequest;   /* Same access rule */
+static stFocSpeed gMotorCtrlSpeed;                  /* JEOS only, constant fields set in motorCtrlInit() */
+static stRotorSpeed gMotorCtrlRotorSpeed;           /* JEOS only: the sensor task has its own */
+static uint32_t gMotorCtrlSpeedSequence;            /* JEOS only: last AS5600 sequence consumed */
+static volatile float gMotorCtrlSpeedMeas;          /* JEOS writes, main prints */
+static volatile float gMotorCtrlSpeedCommand;       /* JEOS writes, main prints: output of the ramp */
+static volatile float gMotorCtrlSpeedIqRef;         /* JEOS writes, main prints: A, kept until the next angle */
 
 /* With Fs beats/s, one turn is Fs^2 counts. A step of Fs counts/beat
    means 1 Hz, so adding 5 to the step each beat gives exactly 5 Hz/s. */
@@ -386,7 +403,7 @@ static void motorCtrlFinishAlign(int8_t result) {
 * @note   : JEOS only. Count the PWM writes across both phases. Gate the window by
 *           read time as well as sequence so an in-flight old read cannot enter it.
 **/
-static void motorCtrlAlign(stMotorCtrlSample *sample) {
+MOTORCTRL_FLASH_CODE static void motorCtrlAlign(stMotorCtrlSample *sample) {
     const uint32_t lTicksPerMs = BSPPWM_PERIOD_HZ / MOTORCTRL_MS_PER_S;
     const uint32_t lPreTicks = MOTORCTRL_ALIGN_PRE_MS * lTicksPerMs;
     const uint32_t lWaitTicks = lPreTicks + MOTORCTRL_ALIGN_SETTLE_MS * lTicksPerMs;
@@ -437,7 +454,7 @@ static void motorCtrlAlign(stMotorCtrlSample *sample) {
 *           sample (taken before that duty reaches the valley) is the first after
 *           the trigger. A failed voltage calculation trips with MOTORCTRL_FAULT_FOC.
 **/
-static void motorCtrlHold(stMotorCtrlSample *sample) {
+MOTORCTRL_FLASH_CODE static void motorCtrlHold(stMotorCtrlSample *sample) {
     /* Stop one full PWM period after the last commanded beat. */
     if (gMotorCtrlHoldTicks >= (MOTORCTRL_HOLD_SECONDS * BSPPWM_PERIOD_HZ)) {
         motorCtrlEnter(eMOTORCTRL_IDLE);
@@ -460,7 +477,7 @@ static void motorCtrlHold(stMotorCtrlSample *sample) {
 * @note   : JEOS only, in RUN. The first write of the second voltage triggers the
 *           capture, so as in HOLD the sample at t = 0 precedes the new voltage.
 **/
-static void motorCtrlVoltageStep(stMotorCtrlSample *sample) {
+MOTORCTRL_FLASH_CODE static void motorCtrlVoltageStep(stMotorCtrlSample *sample) {
     const bool lSecond = gMotorCtrlHoldTicks >= MOTORCTRL_STEP_TICKS;
 
     if (gMotorCtrlHoldTicks >= (2U * MOTORCTRL_STEP_TICKS)) {
@@ -575,6 +592,85 @@ static void motorCtrlTorque(stMotorCtrlSample *sample) {
     if (motorCtrlRegulate(sample, sample->thetaE, sample->omegaE, &lRef)) {
         gMotorCtrlHoldTicks++;
     }
+}
+
+/**
+* @brief  : Feed the speed estimate of the speed loop with a new angle.
+* @param  : sample This beat, tells whether the latest angle is fresh.
+* @return : True once per new angle, about every millisecond.
+* @note   : JEOS only, in CALIB, CHARGE and RUN of SPEED, so the window is full when the
+*           loop starts. The sensor task gets the same angle up to 1 ms later. The encoder
+*           direction is applied here and nowhere else in the speed loop.
+**/
+static bool motorCtrlMeasureSpeed(const stMotorCtrlSample *sample) {
+    const float lScale = (float)MOTORCTRL_ENCODER_DIR * (MOTORCTRL_TWO_PI / MOTORCTRL_SECONDS_PER_MIN);
+    stAs5600Sample lAngle;
+
+    if (!sample->thetaEValid) {
+        rotorSpeedReset(&gMotorCtrlRotorSpeed);     /* The rotor may turn unseen meanwhile */
+        return false;
+    }
+    if ((as5600GetSample(&lAngle) != AS5600_OK) || (lAngle.sequence == gMotorCtrlSpeedSequence)) {
+        return false;
+    }
+    gMotorCtrlSpeedSequence = lAngle.sequence;
+    rotorSpeedUpdate(&gMotorCtrlRotorSpeed, lAngle.raw, lAngle.cycles);
+    gMotorCtrlSpeedMeas = gMotorCtrlRotorSpeed.rpm * lScale;
+    return true;
+}
+
+/**
+* @brief  : Run the speed loop if there is a new angle, else keep its iq reference.
+* @param  : sample This beat, with a valid angle.
+* @return : False if the speed loop rejected its input.
+* @note   : JEOS only, in RUN. The first beat takes the present speed as the first command.
+*           That is far below the speed of a rotor that was coasting: CHARGE has just
+*           braked it for 10 ms with all low sides on (300 to about 40 rpm in simulation).
+**/
+static bool motorCtrlSpeedLoop(const stMotorCtrlSample *sample) {
+    float lIqRef;
+
+    if (gMotorCtrlHoldTicks == 0U) {
+        gMotorCtrlHoldTicks = 1U;
+        gMotorCtrlSpeedIqRef = 0.0f;
+        if (focSpeedStart(&gMotorCtrlSpeed, gMotorCtrlSpeedMeas) != FOCSPEED_OK) {
+            return false;
+        }
+        gMotorCtrlSpeedCommand = gMotorCtrlSpeed.ramp.value;
+    }
+    if (!motorCtrlMeasureSpeed(sample)) {
+        return true;
+    }
+    if (focSpeedStep(&gMotorCtrlSpeed, gMotorCtrlSpeedTarget, gMotorCtrlSpeedMeas, &lIqRef) != FOCSPEED_OK) {
+        return false;
+    }
+    gMotorCtrlSpeedCommand = gMotorCtrlSpeed.ramp.value;
+    gMotorCtrlSpeedIqRef = lIqRef;
+    return true;
+}
+
+/**
+* @brief  : Keep the rotor at the target speed: speed loop once per angle, current loop every beat.
+* @param  : sample This beat, with currentDq measured at the rotor angle.
+* @return : None
+* @note   : JEOS only, in RUN, until STOP or a trip. Without a valid angle it trips on the
+*           same beat with MOTORCTRL_FAULT_ENCODER, like TORQUE; that also covers a stuck
+*           main loop, which starts the angle reads. STOP turns the outputs off and the
+*           rotor coasts.
+**/
+static void motorCtrlSpeedRun(stMotorCtrlSample *sample) {
+    stFocMathDq lRef = {0.0f, 0.0f};
+
+    if (!sample->thetaEValid) {
+        motorCtrlTrip(MOTORCTRL_FAULT_ENCODER, sample);
+        return;
+    }
+    if (!motorCtrlSpeedLoop(sample)) {
+        motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
+        return;
+    }
+    lRef.q = gMotorCtrlSpeedIqRef;
+    (void)motorCtrlRegulate(sample, sample->thetaE, sample->omegaE, &lRef);
 }
 
 /**
@@ -723,6 +819,10 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
             return;
         }
     }
+    if ((gMotorCtrlStartup == eMOTORCTRL_REQUEST_SPEED) &&
+        ((gMotorCtrlState == eMOTORCTRL_CALIB) || (gMotorCtrlState == eMOTORCTRL_CHARGE))) {
+        (void)motorCtrlMeasureSpeed(sample);        /* Fill the window before RUN needs it */
+    }
 
     switch (gMotorCtrlState) {
     case eMOTORCTRL_IDLE:
@@ -730,6 +830,7 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
             (lRequest == eMOTORCTRL_REQUEST_SPIN) || (lRequest == eMOTORCTRL_REQUEST_VOLTAGE_STEP) ||
             (lRequest == eMOTORCTRL_REQUEST_CURRENT_STEP) || (lRequest == eMOTORCTRL_REQUEST_IQ_STEP) ||
             (lRequest == eMOTORCTRL_REQUEST_TORQUE) || (lRequest == eMOTORCTRL_REQUEST_CURRENT_SPIN) ||
+            (lRequest == eMOTORCTRL_REQUEST_SPEED) ||
             (lRequest == eMOTORCTRL_REQUEST_ALIGN) || (lRequest == eMOTORCTRL_REQUEST_OFFSET)) {
             gMotorCtrlStartup = lRequest;
             gMotorCtrlPrepMs = bspTickGetMs();
@@ -741,13 +842,19 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
                 gMotorCtrlHoldUd = gMotorCtrlHoldUdRequest;
                 gMotorCtrlStepUd = gMotorCtrlStepUdRequest;
             } else if ((lRequest == eMOTORCTRL_REQUEST_CURRENT_STEP) || (lRequest == eMOTORCTRL_REQUEST_IQ_STEP) ||
-                       (lRequest == eMOTORCTRL_REQUEST_TORQUE) || (lRequest == eMOTORCTRL_REQUEST_CURRENT_SPIN)) {
+                       (lRequest == eMOTORCTRL_REQUEST_TORQUE) || (lRequest == eMOTORCTRL_REQUEST_CURRENT_SPIN) ||
+                       (lRequest == eMOTORCTRL_REQUEST_SPEED)) {
                 gMotorCtrlHoldTheta = gMotorCtrlHoldThetaRequest;
                 gMotorCtrlSpinTargetStep = gMotorCtrlSpinStepRequest;   /* CURRENT_SPIN only */
                 gMotorCtrlCurrentStep = gMotorCtrlCurrentRequest;
                 gMotorCtrlPi.d.kp = gMotorCtrlCurrentStep.kp;
                 gMotorCtrlPi.d.kiTs = gMotorCtrlCurrentStep.kiTs;
                 gMotorCtrlPi.q = gMotorCtrlPi.d;    /* RUN entry clears both integrators */
+                if (lRequest == eMOTORCTRL_REQUEST_SPEED) {
+                    gMotorCtrlSpeed.pi.kp = gMotorCtrlSpeedKpRequest;
+                    gMotorCtrlSpeed.pi.kiTs = gMotorCtrlSpeedKiTsRequest;
+                    rotorSpeedReset(&gMotorCtrlRotorSpeed);
+                }
             }
             motorCtrlEnter(eMOTORCTRL_CALIB);
         }
@@ -789,6 +896,9 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
             break;
         case eMOTORCTRL_REQUEST_TORQUE:
             motorCtrlTorque(sample);
+            break;
+        case eMOTORCTRL_REQUEST_SPEED:
+            motorCtrlSpeedRun(sample);
             break;
         case eMOTORCTRL_REQUEST_SPIN:
             motorCtrlSpin(sample);
@@ -880,6 +990,10 @@ void motorCtrlInit(void) {
     gMotorCtrlMaxAgeCycles = (SystemCoreClock / MOTORCTRL_US_PER_S) * MOTORCTRL_ENCODER_MAX_AGE_US;
     gMotorCtrlVoltsPerCount = lVddaV / MOTORCTRL_ADC_FULL_SCALE * MOTORCTRL_VBUS_DIVIDER;
     gMotorCtrlAmpsPerCount = lVddaV / MOTORCTRL_ADC_FULL_SCALE / (MOTORCTRL_SHUNT_OHM * MOTORCTRL_CURRENT_GAIN);
+    gMotorCtrlSpeed.ramp.maxStep = (float)MOTORCTRL_SPEED_RAMP_RPM_S * (MOTORCTRL_TWO_PI / MOTORCTRL_SECONDS_PER_MIN) * MOTORCTRL_SPEED_PERIOD_S;
+    gMotorCtrlSpeed.accelGain = MOTORCTRL_MOTOR_J_KGM2 / (MOTORCTRL_MOTOR_KT * MOTORCTRL_SPEED_PERIOD_S);
+    gMotorCtrlSpeed.iqMax = (float)MOTORCTRL_SPEED_IQ_MAX_MA / (float)MOTORCTRL_MA_PER_A;
+    rotorSpeedInit(&gMotorCtrlRotorSpeed, SystemCoreClock);
     bspCordicInit();
     motorScopeInit();
     bspAdcSetHandler(motorCtrlAdcHandler);
@@ -997,6 +1111,7 @@ static int8_t motorCtrlPostStartup(eMotorCtrlRequest request, float holdThetaRad
             gMotorCtrlCurrentRequest = *currentStep;
         }
         gMotorCtrlRequest = request;
+        gMotorCtrlPosted = request;
     } else {
         lRet = MOTORCTRL_ERR_STATE;
     }
@@ -1061,7 +1176,7 @@ int8_t motorCtrlRequestVoltageStep(int32_t fromMilliVolt, int32_t toMilliVolt) {
 
 /**
 * @brief  : Turn the bandwidth into gains and post a current-loop request.
-* @param  : request CURRENT_STEP, IQ_STEP, TORQUE or CURRENT_SPIN.
+* @param  : request CURRENT_STEP, IQ_STEP, TORQUE, CURRENT_SPIN or SPEED.
 * @param  : fromMilliAmp First reference in mA, already checked.
 * @param  : toMilliAmp Second reference in mA, already checked.
 * @param  : bandwidthHz Current loop bandwidth in Hz, sets both gains.
@@ -1194,6 +1309,46 @@ int8_t motorCtrlRequestCurrentSpin(int32_t targetMilliHz, int32_t milliAmp) {
     }
     return motorCtrlPostCurrentStep(eMOTORCTRL_REQUEST_CURRENT_SPIN, milliAmp, milliAmp, MOTORCTRL_CURRENT_BW_HZ,
                                     MOTORCTRL_TWO_PI * 0.25f, targetMilliHz * lCountsPerMilliHz, MOTORCTRL_CURRENT_LIMIT_V, false);
+}
+
+/**
+* @brief  : Start the speed loop through CALIB and CHARGE, or change the target of a running one.
+* @param  : rpm Target speed in mechanical rpm, within +-MOTORCTRL_SPEED_MAX_RPM. Positive turns
+*           the way a positive iq does; 0 regulates to standstill.
+* @param  : bandwidthHz Speed loop bandwidth, MOTORCTRL_SPEED_BW_MIN_HZ to _MAX_HZ, or 0 for
+*           MOTORCTRL_SPEED_BW_HZ. A running loop keeps its bandwidth and accepts only 0.
+* @return : MOTORCTRL_ERR_SPEED, MOTORCTRL_ERR_BANDWIDTH, MOTORCTRL_ERR_ENCODER,
+*           MOTORCTRL_ERR_STATE or the startup request result.
+* @note   : Main loop only. Outside IDLE the last accepted startup request is the one JEOS
+*           is running. JEOS reads neither the target nor the gains before it takes SPEED.
+**/
+int8_t motorCtrlRequestSpeed(int32_t rpm, int32_t bandwidthHz) {
+    const float lTarget = (float)rpm * (MOTORCTRL_TWO_PI / MOTORCTRL_SECONDS_PER_MIN);
+    const float lOmegaC = MOTORCTRL_TWO_PI * (float)((bandwidthHz == 0) ? MOTORCTRL_SPEED_BW_HZ : bandwidthHz);
+    const float lKp = MOTORCTRL_MOTOR_J_KGM2 * lOmegaC / MOTORCTRL_MOTOR_KT;
+    stAs5600Sample lAngle;
+
+    if ((rpm < -MOTORCTRL_SPEED_MAX_RPM) || (rpm > MOTORCTRL_SPEED_MAX_RPM)) {
+        return MOTORCTRL_ERR_SPEED;
+    }
+    if ((bandwidthHz != 0) && ((bandwidthHz < MOTORCTRL_SPEED_BW_MIN_HZ) || (bandwidthHz > MOTORCTRL_SPEED_BW_MAX_HZ))) {
+        return MOTORCTRL_ERR_BANDWIDTH;
+    }
+    if (motorCtrlIsActive(gMotorCtrlState) && (gMotorCtrlPosted == eMOTORCTRL_REQUEST_SPEED) && (bandwidthHz == 0)) {
+        gMotorCtrlSpeedTarget = lTarget;
+        return MOTORCTRL_OK;
+    }
+    if ((gMotorCtrlState != eMOTORCTRL_IDLE) || (gMotorCtrlRequest != eMOTORCTRL_REQUEST_NONE)) {
+        return MOTORCTRL_ERR_STATE;
+    }
+    if (!motorCtrlAlignRead(&lAngle)) {
+        return MOTORCTRL_ERR_ENCODER;
+    }
+    gMotorCtrlSpeedTarget = lTarget;
+    gMotorCtrlSpeedKpRequest = lKp;
+    gMotorCtrlSpeedKiTsRequest = lKp * (lOmegaC / MOTORCTRL_SPEED_KI_DIVIDER) * MOTORCTRL_SPEED_PERIOD_S;
+    return motorCtrlPostCurrentStep(eMOTORCTRL_REQUEST_SPEED, 0, 0, MOTORCTRL_CURRENT_BW_HZ, 0.0f, 0,
+                                    MOTORCTRL_CURRENT_LIMIT_V, false);
 }
 
 /**
@@ -1436,6 +1591,13 @@ void motorCtrlPrintState(void) {
         LOG_I(gMotorCtrlTag, "state=%s fault=0x%02lX feedforward=%s lead=%s", lNames[lState],
               (unsigned long)((lState == eMOTORCTRL_FAULT) ? lFault.mask : 0U), gMotorCtrlFeedForwardOn ? "on" : "off",
               gMotorCtrlAngleLeadOn ? "on" : "off");
+    }
+    if ((lState == eMOTORCTRL_RUN) && (gMotorCtrlPosted == eMOTORCTRL_REQUEST_SPEED)) {
+        const float lRpm = MOTORCTRL_SECONDS_PER_MIN / MOTORCTRL_TWO_PI;
+
+        LOG_I(gMotorCtrlTag, "speed target=%ld command=%ld measured=%ld rpm, iq reference=%ld mA",
+              lroundf(gMotorCtrlSpeedTarget * lRpm), lroundf(gMotorCtrlSpeedCommand * lRpm),
+              lroundf(gMotorCtrlSpeedMeas * lRpm), lroundf(gMotorCtrlSpeedIqRef * (float)MOTORCTRL_MA_PER_A));
     }
     motorCtrlLogAlignment(lAlignZero, lAlignValid);
     if (lFault.mask == 0U) {

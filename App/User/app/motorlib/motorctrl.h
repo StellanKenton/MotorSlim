@@ -42,7 +42,8 @@
 #define MOTORCTRL_ALIGN_PENDING       0         /* Window not settled yet, internal */
 #define MOTORCTRL_ERR_ALIGN_MOVE      (-26)     /* Rotor did not follow the vector from +90 to 0 degrees */
 #define MOTORCTRL_ERR_CURRENT         (-27)     /* Outside the range of cur, iq, torque or if, see MOTORCTRL_*_MAX_MA */
-#define MOTORCTRL_ERR_BANDWIDTH       (-28)     /* Outside MOTORCTRL_CURRENT_BW_MIN_HZ to _MAX_HZ */
+#define MOTORCTRL_ERR_BANDWIDTH       (-28)     /* Outside MOTORCTRL_CURRENT_BW_* or MOTORCTRL_SPEED_BW_* */
+#define MOTORCTRL_ERR_SPEED           (-29)     /* Beyond +-MOTORCTRL_SPEED_MAX_RPM */
 
 /* M1 with AS5600 DIR low. The zero is fixed: spinning at +50 and -50 Hz gave 9.1 degrees
    on two days (2026-12-23 and 12-28), while a single ALIGN was off by up to 4.5. It
@@ -109,6 +110,18 @@
 #define MOTORCTRL_CURRENT_BW_HZ       500L      /* Default bandwidth */
 #define MOTORCTRL_CURRENT_BW_MIN_HZ   100L
 #define MOTORCTRL_CURRENT_BW_MAX_HZ   2000L     /* 12 % overshoot in simulation from the 50 us delay */
+/* SPEED: speed loop around the q-axis current loop, M1 measured in S5. The PI treats the
+   rotor as Kt / (J * s): Kp = J * wc / Kt, and the integrator takes over at wc / 5. */
+#define MOTORCTRL_MOTOR_KT            0.0362f   /* N*m/A = 1.5 * 7 * 0.00345 Wb */
+#define MOTORCTRL_MOTOR_J_KGM2        0.00000339f   /* Rotor and magnet, no load (2026-12-29) */
+#define MOTORCTRL_SPEED_KI_DIVIDER    5.0f
+#define MOTORCTRL_SPEED_PERIOD_S      0.001f    /* One AS5600 read */
+#define MOTORCTRL_SPEED_BW_HZ         10L       /* Default bandwidth */
+#define MOTORCTRL_SPEED_BW_MIN_HZ     5L
+#define MOTORCTRL_SPEED_BW_MAX_HZ     20L       /* Simulated up to here: the angle is about 2.5 ms old */
+#define MOTORCTRL_SPEED_MAX_RPM       700L      /* 82 electrical Hz, the overspeed trip is at 100 */
+#define MOTORCTRL_SPEED_RAMP_RPM_S    5000L     /* Needs 49 mA, and friction 28 mA */
+#define MOTORCTRL_SPEED_IQ_MAX_MA     100L
 #define MOTORCTRL_SPIN_RAMP_HZ_S      5L        /* Electrical Hz per second */
 /* SPIN V/F slope: 2*pi * 0.0035 Wb = 22 mV per electrical Hz cancels the back-EMF (2804). */
 #define MOTORCTRL_SPIN_MV_PER_HZ      22L
@@ -126,6 +139,9 @@
 #define MOTORCTRL_IF_LOST_RAD         (MOTORCTRL_TWO_PI * 0.25f)    /* The pull weakens beyond 90 degrees */
 #define MOTORCTRL_IF_LOST_TICKS       100U      /* 5 ms: half of the time a stopped rotor spends beyond it at 50 Hz */
 #define MOTORCTRL_TWO_PI              6.28318531f
+/* For the one-off modes: the release build would inline them into the interrupt and fill
+   the CCM code area with them. */
+#define MOTORCTRL_FLASH_CODE          __attribute__((noinline))
 
 /* Fault bits: limits from motorprotect plus the state machine's own check. */
 #define MOTORCTRL_FAULT_OC_U          (1U << 0U)
@@ -159,6 +175,7 @@ typedef enum {
     eMOTORCTRL_REQUEST_IQ_STEP,         /* iq step at the rotor angle */
     eMOTORCTRL_REQUEST_TORQUE,          /* Constant iq at the rotor angle */
     eMOTORCTRL_REQUEST_CURRENT_SPIN,    /* I/F: constant id at a commanded turning angle */
+    eMOTORCTRL_REQUEST_SPEED,           /* Speed loop, iq at the rotor angle */
     eMOTORCTRL_REQUEST_STOP,
     eMOTORCTRL_REQUEST_CLEAR,
     eMOTORCTRL_REQUEST_ALIGN
@@ -186,7 +203,8 @@ typedef struct {
 } stMotorCtrlFault;
 
 /* Arguments of CURRENT_STEP and CURRENT_SPIN (d axis), IQ_STEP and TORQUE (q axis); the
-   other axis is kept at zero. TORQUE and CURRENT_SPIN use only fromA. The gains apply to both axes and use the L measured on the d axis. The q steps
+   other axis is kept at zero. TORQUE and CURRENT_SPIN use only fromA. SPEED uses neither
+   reference, its speed loop sets iq. The gains apply to both axes and use the L measured on the d axis. The q steps
    fit a larger L (0.9 to 1.1 mH, not measured directly), overshoot stays below 3 %. */
 typedef struct {
     float fromA;            /* First reference in A */
@@ -218,6 +236,7 @@ int8_t motorCtrlRequestAntiWindupTest(bool antiWindup);
 int8_t motorCtrlRequestIqStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t bandwidthHz);
 int8_t motorCtrlRequestTorque(int32_t milliAmp, int32_t bandwidthHz);
 int8_t motorCtrlRequestCurrentSpin(int32_t targetMilliHz, int32_t milliAmp);  /* Signed electrical frequency */
+int8_t motorCtrlRequestSpeed(int32_t rpm, int32_t bandwidthHz);     /* Also changes the target of a running speed loop */
 int8_t motorCtrlSetFeedForward(bool enable);
 int8_t motorCtrlSetAngleLead(bool enable);
 int8_t motorCtrlRequestSpin(int32_t targetMilliHz, int32_t milliVoltPerHz);  /* Signed electrical frequency */
