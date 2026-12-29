@@ -223,6 +223,7 @@ static bool motorCtrlApplyVector(stMotorCtrlSample *sample, float theta, float u
         return false;
     }
     bspPwmSetDuty(lDuty.a, lDuty.b, lDuty.c);
+    motorTimingRecordWrite(TIM1->CNT, TIM1->CR1 & TIM_CR1_DIR);
     gMotorCtrlFrameTheta = theta;
     sample->theta = theta;
     sample->ud = ud;
@@ -630,26 +631,22 @@ static bool motorCtrlMeasureSpeed(const stMotorCtrlSample *sample) {
 }
 
 /**
-* @brief  : Run the speed loop if there is a new angle, else keep its iq reference.
-* @param  : sample This beat, with a valid angle.
+* @brief  : Run the speed loop once.
+* @param  : None
 * @return : False if the speed loop rejected its input.
-* @note   : JEOS only, in RUN. The first beat takes the present speed as the first command.
-*           That is far below the speed of a rotor that was coasting: CHARGE has just
-*           braked it for 10 ms with all low sides on (300 to about 40 rpm in simulation).
+* @note   : JEOS only, in RUN, once per new angle. The first call takes the present speed as
+*           the first command. That is far below the speed of a rotor that was coasting:
+*           CHARGE has just braked it for 10 ms with all low sides on (300 to about 40 rpm
+*           in simulation).
 **/
-static bool motorCtrlSpeedLoop(const stMotorCtrlSample *sample) {
+static bool motorCtrlSpeedLoop(void) {
     float lIqRef;
 
     if (gMotorCtrlHoldTicks == 0U) {
         gMotorCtrlHoldTicks = 1U;
-        gMotorCtrlSpeedIqRef = 0.0f;
         if (focSpeedStart(&gMotorCtrlSpeed, gMotorCtrlSpeedMeas) != FOCSPEED_OK) {
             return false;
         }
-        gMotorCtrlSpeedCommand = gMotorCtrlSpeed.ramp.value;
-    }
-    if (!motorCtrlMeasureSpeed(sample)) {
-        return true;
     }
     if (focSpeedStep(&gMotorCtrlSpeed, gMotorCtrlSpeedTarget, gMotorCtrlSpeedMeas, &lIqRef) != FOCSPEED_OK) {
         return false;
@@ -660,26 +657,19 @@ static bool motorCtrlSpeedLoop(const stMotorCtrlSample *sample) {
 }
 
 /**
-* @brief  : Run the position loop if there is a new angle, else keep its iq reference.
-* @param  : sample This beat, with a valid angle.
+* @brief  : Run the position loop once.
+* @param  : None
 * @return : False if the position loop rejected its input.
-* @note   : JEOS only, in RUN. The first angle of RUN becomes angle 0; until it arrives, 1 ms
-*           at most, iq stays at 0. The angle counts turns: a step between two reads is
-*           taken the shortest way, so it must stay below half a turn (30000 rpm at 1 kHz).
+* @note   : JEOS only, in RUN, once per new angle. The first angle of RUN becomes angle 0.
+*           The angle counts turns: a step between two reads is taken the shortest way, so
+*           it must stay below half a turn (30000 rpm at 1 kHz).
 **/
-MOTORCTRL_FLASH_CODE static bool motorCtrlPositionLoop(const stMotorCtrlSample *sample) {
+MOTORCTRL_FLASH_CODE static bool motorCtrlPositionLoop(void) {
     const float lRadPerCount = (float)MOTORCTRL_ENCODER_DIR * (MOTORCTRL_TWO_PI / (float)ROTORSPEED_COUNTS_PER_REV);
-    const bool lFirst = (gMotorCtrlHoldTicks == 0U);
     float lMeas;
     float lIqRef;
 
-    if (lFirst) {
-        gMotorCtrlSpeedIqRef = 0.0f;
-    }
-    if (!motorCtrlMeasureSpeed(sample)) {
-        return true;
-    }
-    if (lFirst) {
+    if (gMotorCtrlHoldTicks == 0U) {
         gMotorCtrlHoldTicks = 1U;
         gMotorCtrlPosZero = rotorSpeedGetPosition(&gMotorCtrlRotorSpeed);
         if (focPosStart(&gMotorCtrlPos, 0.0f, gMotorCtrlSpeedMeas) != FOCPOS_OK) {
@@ -698,13 +688,16 @@ MOTORCTRL_FLASH_CODE static bool motorCtrlPositionLoop(const stMotorCtrlSample *
 }
 
 /**
-* @brief  : Keep the rotor at the target speed or angle: outer loops once per angle, current loop every beat.
+* @brief  : Keep the rotor at the target speed or angle: current loop every beat, outer loops once per angle.
 * @param  : sample This beat, with currentDq measured at the rotor angle.
 * @return : None
-* @note   : JEOS only, in RUN, until STOP or a trip. Without a valid angle it trips on the
-*           same beat with MOTORCTRL_FAULT_ENCODER, like TORQUE; that also covers a stuck
-*           main loop, which starts the angle reads. STOP turns the outputs off and the
-*           rotor coasts.
+* @note   : JEOS only, in RUN, until STOP or a trip. The current loop comes first: its duties
+*           must be written before the valley, 25 us after the peak, and the outer loops take
+*           too long for that. Their iq reference is used from the next beat on, 50 us later;
+*           it is 0 until the first angle of RUN, 1 ms at most. Without a valid angle this
+*           trips on the same beat with MOTORCTRL_FAULT_ENCODER, like TORQUE; that also covers
+*           a stuck main loop, which starts the angle reads. STOP turns the outputs off and
+*           the rotor coasts.
 **/
 static void motorCtrlSpeedRun(stMotorCtrlSample *sample) {
     stFocMathDq lRef = {0.0f, 0.0f};
@@ -714,13 +707,20 @@ static void motorCtrlSpeedRun(stMotorCtrlSample *sample) {
         motorCtrlTrip(MOTORCTRL_FAULT_ENCODER, sample);
         return;
     }
-    lOk = (gMotorCtrlStartup == eMOTORCTRL_REQUEST_POSITION) ? motorCtrlPositionLoop(sample) : motorCtrlSpeedLoop(sample);
-    if (!lOk) {
-        motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
-        return;
+    if (gMotorCtrlHoldTicks == 0U) {
+        gMotorCtrlSpeedIqRef = 0.0f;        /* Not the one left by the last run */
     }
     lRef.q = gMotorCtrlSpeedIqRef;
-    (void)motorCtrlRegulate(sample, sample->thetaE, sample->omegaE, &lRef);
+    if (!motorCtrlRegulate(sample, sample->thetaE, sample->omegaE, &lRef)) {
+        return;                             /* Tripped */
+    }
+    if (!motorCtrlMeasureSpeed(sample)) {
+        return;                             /* No new angle */
+    }
+    lOk = (gMotorCtrlStartup == eMOTORCTRL_REQUEST_POSITION) ? motorCtrlPositionLoop() : motorCtrlSpeedLoop();
+    if (!lOk) {
+        motorCtrlTrip(MOTORCTRL_FAULT_FOC, sample);
+    }
 }
 
 /**

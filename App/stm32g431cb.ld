@@ -66,6 +66,7 @@ SECTIONS
         *(.text.motorScopeSample .text.motorScopeSample.*)
         *(.text.motorScopeStream .text.motorScopeStream.*)
         *(.text.motorTimingRecord .text.motorTimingRecord.*)
+        *(.text.motorTimingRecordWrite .text.motorTimingRecordWrite.*)
         *(.text.bspCordicSinCos .text.bspCordicSinCos.*)
         *(.text.focMathClarke3 .text.focMathClarke3.*)
         *(.text.focMathParkSinCos .text.focMathParkSinCos.*)

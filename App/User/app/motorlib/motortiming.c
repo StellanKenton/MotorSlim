@@ -55,6 +55,26 @@ void motorTimingRecord(uint32_t start, uint32_t tim1Cnt, uint32_t tim1Down) {
 }
 
 /**
+* @brief  : Record how long after the peak this beat wrote its duties.
+* @param  : tim1Cnt  TIM1->CNT read right after the write.
+* @param  : tim1Down Non-zero if TIM1 was counting down then.
+* @return : None
+* @note   : JEOS only. The valley, 25 us after the peak, loads the duties. A write after it
+*           takes effect one period later and is counted as late.
+**/
+void motorTimingRecordWrite(uint32_t tim1Cnt, uint32_t tim1Down) {
+    if (tim1Down == 0U) {
+        gMotorTiming.writeLate++;
+        return;
+    }
+    const uint32_t lWrite = BSPPWM_ARR - tim1Cnt;
+
+    if (lWrite > gMotorTiming.writeMax) {
+        gMotorTiming.writeMax = lWrite;
+    }
+}
+
+/**
 * @brief  : Convert a cycle count to microseconds with two decimals.
 * @param  : cycles  Number of clock cycles.
 * @param  : clockHz Clock that counted them.
@@ -96,6 +116,12 @@ void motorTimingPrint(void) {
 
     LOG_I(gMotorTimingTag, "isr time avg %lu.%02lu us max %lu.%02lu us over %lu runs",
           lAvg.whole, lAvg.frac, lMax.whole, lMax.frac, (unsigned long)lSnap.runs);
+    if ((lSnap.writeMax != 0U) || (lSnap.writeLate != 0U)) {
+        const stMotorTimingUs lWrite = motorTimingToUs(lSnap.writeMax, BSPPWM_TIMER_CLOCK_HZ);
+
+        LOG_I(gMotorTimingTag, "duty written after peak max %lu.%02lu us, late %lu",
+              lWrite.whole, lWrite.frac, (unsigned long)lSnap.writeLate);
+    }
     if (lSnap.entryMin > lSnap.entryMax) {
         LOG_I(gMotorTimingTag, "isr start after peak: none while counting down, late %lu",
               (unsigned long)lSnap.entryLate);
