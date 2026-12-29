@@ -771,23 +771,34 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
     case eMOTORCTRL_RUN:
         /* START writes nothing: CCR keeps the zero duty preloaded at CALIB entry
            (all low sides on, zero voltage) until STOP. */
-        if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_HOLD) {
+        switch (gMotorCtrlStartup) {
+        case eMOTORCTRL_REQUEST_START:
+            break;
+        case eMOTORCTRL_REQUEST_HOLD:
             motorCtrlHold(sample);
-        } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_ALIGN) {
+            break;
+        case eMOTORCTRL_REQUEST_ALIGN:
             motorCtrlAlign(sample);
-        } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_VOLTAGE_STEP) {
+            break;
+        case eMOTORCTRL_REQUEST_VOLTAGE_STEP:
             motorCtrlVoltageStep(sample);
-        } else if ((gMotorCtrlStartup == eMOTORCTRL_REQUEST_CURRENT_STEP) ||
-                   (gMotorCtrlStartup == eMOTORCTRL_REQUEST_IQ_STEP)) {
+            break;
+        case eMOTORCTRL_REQUEST_CURRENT_STEP:   /* Fall through: one function, two axes */
+        case eMOTORCTRL_REQUEST_IQ_STEP:
             motorCtrlCurrentStep(sample);
-        } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_TORQUE) {
+            break;
+        case eMOTORCTRL_REQUEST_TORQUE:
             motorCtrlTorque(sample);
-        } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_SPIN) {
+            break;
+        case eMOTORCTRL_REQUEST_SPIN:
             motorCtrlSpin(sample);
-        } else if (gMotorCtrlStartup == eMOTORCTRL_REQUEST_CURRENT_SPIN) {
+            break;
+        case eMOTORCTRL_REQUEST_CURRENT_SPIN:
             motorCtrlCurrentSpin(sample);
-        } else if (gMotorCtrlStartup != eMOTORCTRL_REQUEST_START) {
+            break;
+        default:
             motorCtrlTrip(MOTORCTRL_FAULT_STATE, sample);
+            break;
         }
         break;
     case eMOTORCTRL_FAULT:
