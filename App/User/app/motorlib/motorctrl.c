@@ -70,7 +70,9 @@ _Static_assert(SENSORTASK_PERIOD_MS == 1U, "MOTORCTRL_SPEED_PERIOD_S is one angl
 static volatile float gMotorCtrlSpeedTarget;        /* Single aligned word, main writes at any time, JEOS reads */
 static volatile float gMotorCtrlSpeedKpRequest;     /* Main writes in IDLE before posting SPEED */
 static volatile float gMotorCtrlSpeedKiTsRequest;   /* Same access rule */
-static stFocSpeed gMotorCtrlSpeed;                  /* JEOS only, constant fields set in motorCtrlInit() */
+static volatile float gMotorCtrlSpeedIqMaxRequest;  /* Same access rule: A */
+static volatile float gMotorCtrlSpeedMaxStepRequest;    /* Same access rule: rad/s per angle read */
+static stFocSpeed gMotorCtrlSpeed;                  /* JEOS only, accelGain set in motorCtrlInit() */
 static stRotorSpeed gMotorCtrlRotorSpeed;           /* JEOS only: the sensor task has its own */
 static uint32_t gMotorCtrlSpeedSequence;            /* JEOS only: last AS5600 sequence consumed */
 static volatile float gMotorCtrlSpeedMeas;          /* JEOS writes, main prints */
@@ -853,6 +855,8 @@ static void motorCtrlStep(stMotorCtrlSample *sample) {
                 if (lRequest == eMOTORCTRL_REQUEST_SPEED) {
                     gMotorCtrlSpeed.pi.kp = gMotorCtrlSpeedKpRequest;
                     gMotorCtrlSpeed.pi.kiTs = gMotorCtrlSpeedKiTsRequest;
+                    gMotorCtrlSpeed.iqMax = gMotorCtrlSpeedIqMaxRequest;
+                    gMotorCtrlSpeed.ramp.maxStep = gMotorCtrlSpeedMaxStepRequest;
                     rotorSpeedReset(&gMotorCtrlRotorSpeed);
                 }
             }
@@ -990,9 +994,8 @@ void motorCtrlInit(void) {
     gMotorCtrlMaxAgeCycles = (SystemCoreClock / MOTORCTRL_US_PER_S) * MOTORCTRL_ENCODER_MAX_AGE_US;
     gMotorCtrlVoltsPerCount = lVddaV / MOTORCTRL_ADC_FULL_SCALE * MOTORCTRL_VBUS_DIVIDER;
     gMotorCtrlAmpsPerCount = lVddaV / MOTORCTRL_ADC_FULL_SCALE / (MOTORCTRL_SHUNT_OHM * MOTORCTRL_CURRENT_GAIN);
-    gMotorCtrlSpeed.ramp.maxStep = (float)MOTORCTRL_SPEED_RAMP_RPM_S * (MOTORCTRL_TWO_PI / MOTORCTRL_SECONDS_PER_MIN) * MOTORCTRL_SPEED_PERIOD_S;
     gMotorCtrlSpeed.accelGain = MOTORCTRL_MOTOR_J_KGM2 / (MOTORCTRL_MOTOR_KT * MOTORCTRL_SPEED_PERIOD_S);
-    gMotorCtrlSpeed.iqMax = (float)MOTORCTRL_SPEED_IQ_MAX_MA / (float)MOTORCTRL_MA_PER_A;
+    (void)motorCtrlSetSpeedLimit(MOTORCTRL_SPEED_IQ_MA, MOTORCTRL_SPEED_RAMP_RPM_S);   /* Cannot fail in IDLE */
     rotorSpeedInit(&gMotorCtrlRotorSpeed, SystemCoreClock);
     bspCordicInit();
     motorScopeInit();
@@ -1352,6 +1355,30 @@ int8_t motorCtrlRequestSpeed(int32_t rpm, int32_t bandwidthHz) {
 }
 
 /**
+* @brief  : Set the iq limit and the ramp of the next speed loop.
+* @param  : milliAmp Limit of the iq reference, MOTORCTRL_SPEED_IQ_MIN_MA to _MAX_MA.
+* @param  : rampRpmPerS Ramp of the speed command for both directions,
+*           MOTORCTRL_SPEED_RAMP_MIN_RPM_S to _MAX_RPM_S.
+* @return : MOTORCTRL_OK, MOTORCTRL_ERR_CURRENT, MOTORCTRL_ERR_RAMP or MOTORCTRL_ERR_STATE.
+* @note   : Main loop only, in IDLE like motorCtrlSetFeedForward(), so one run has one
+*           setting. Kept until the next call or a reset.
+**/
+int8_t motorCtrlSetSpeedLimit(int32_t milliAmp, int32_t rampRpmPerS) {
+    if ((milliAmp < MOTORCTRL_SPEED_IQ_MIN_MA) || (milliAmp > MOTORCTRL_SPEED_IQ_MAX_MA)) {
+        return MOTORCTRL_ERR_CURRENT;
+    }
+    if ((rampRpmPerS < MOTORCTRL_SPEED_RAMP_MIN_RPM_S) || (rampRpmPerS > MOTORCTRL_SPEED_RAMP_MAX_RPM_S)) {
+        return MOTORCTRL_ERR_RAMP;
+    }
+    if ((gMotorCtrlState != eMOTORCTRL_IDLE) || (gMotorCtrlRequest != eMOTORCTRL_REQUEST_NONE)) {
+        return MOTORCTRL_ERR_STATE;
+    }
+    gMotorCtrlSpeedIqMaxRequest = (float)milliAmp / (float)MOTORCTRL_MA_PER_A;
+    gMotorCtrlSpeedMaxStepRequest = (float)rampRpmPerS * (MOTORCTRL_TWO_PI / MOTORCTRL_SECONDS_PER_MIN) * MOTORCTRL_SPEED_PERIOD_S;
+    return MOTORCTRL_OK;
+}
+
+/**
 * @brief  : Turn the feedforward of the rotor-angle modes on or off, on after boot.
 * @param  : enable True to add it to the PI outputs.
 * @return : MOTORCTRL_OK or MOTORCTRL_ERR_STATE.
@@ -1443,7 +1470,7 @@ int8_t motorCtrlRequestCapture(void) {
 }
 
 /**
-* @brief  : Put the raw AS5600 angle and its age in the 1 kHz stream instead of ia and ib.
+* @brief  : Put the raw AS5600 angle, its age and VBUS in the 1 kHz stream instead of ia, ib and theta.
 * @param  : enable True for the raw angle, false for the phase currents.
 * @return : MOTORCTRL_OK, a motorCtrlStopSampling() or motorCtrlStartSampling() error, or MOTORSCOPE_ERR_OFF.
 * @note   : Main loop only, in IDLE. The channel names change, so a running ADC is
@@ -1591,6 +1618,9 @@ void motorCtrlPrintState(void) {
         LOG_I(gMotorCtrlTag, "state=%s fault=0x%02lX feedforward=%s lead=%s", lNames[lState],
               (unsigned long)((lState == eMOTORCTRL_FAULT) ? lFault.mask : 0U), gMotorCtrlFeedForwardOn ? "on" : "off",
               gMotorCtrlAngleLeadOn ? "on" : "off");
+        LOG_I(gMotorCtrlTag, "speed loop: iq limit %ld mA, ramp %ld rpm/s",
+              lroundf(gMotorCtrlSpeedIqMaxRequest * (float)MOTORCTRL_MA_PER_A),
+              lroundf(gMotorCtrlSpeedMaxStepRequest * (MOTORCTRL_SECONDS_PER_MIN / MOTORCTRL_TWO_PI / MOTORCTRL_SPEED_PERIOD_S)));
     }
     if ((lState == eMOTORCTRL_RUN) && (gMotorCtrlPosted == eMOTORCTRL_REQUEST_SPEED)) {
         const float lRpm = MOTORCTRL_SECONDS_PER_MIN / MOTORCTRL_TWO_PI;

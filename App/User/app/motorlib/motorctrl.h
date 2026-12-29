@@ -44,6 +44,7 @@
 #define MOTORCTRL_ERR_CURRENT         (-27)     /* Outside the range of cur, iq, torque or if, see MOTORCTRL_*_MAX_MA */
 #define MOTORCTRL_ERR_BANDWIDTH       (-28)     /* Outside MOTORCTRL_CURRENT_BW_* or MOTORCTRL_SPEED_BW_* */
 #define MOTORCTRL_ERR_SPEED           (-29)     /* Beyond +-MOTORCTRL_SPEED_MAX_RPM */
+#define MOTORCTRL_ERR_RAMP            (-30)     /* Outside MOTORCTRL_SPEED_RAMP_MIN_RPM_S to _MAX_RPM_S */
 
 /* M1 with AS5600 DIR low. The zero is fixed: spinning at +50 and -50 Hz gave 9.1 degrees
    on two days (2026-12-23 and 12-28), while a single ALIGN was off by up to 4.5. It
@@ -120,8 +121,14 @@
 #define MOTORCTRL_SPEED_BW_MIN_HZ     5L
 #define MOTORCTRL_SPEED_BW_MAX_HZ     20L       /* Simulated up to here: the angle is about 2.5 ms old */
 #define MOTORCTRL_SPEED_MAX_RPM       700L      /* 82 electrical Hz, the overspeed trip is at 100 */
+/* Defaults after boot and range of motorCtrlSetSpeedLimit(). 300 mA slows M1 down at
+   33000 rpm/s, so above that the current limit sets the deceleration, not the ramp. */
+#define MOTORCTRL_SPEED_IQ_MA         100L
+#define MOTORCTRL_SPEED_IQ_MIN_MA     50L       /* Friction takes about 28 mA */
+#define MOTORCTRL_SPEED_IQ_MAX_MA     300L
 #define MOTORCTRL_SPEED_RAMP_RPM_S    5000L     /* Needs 49 mA, and friction 28 mA */
-#define MOTORCTRL_SPEED_IQ_MAX_MA     100L
+#define MOTORCTRL_SPEED_RAMP_MIN_RPM_S 1000L
+#define MOTORCTRL_SPEED_RAMP_MAX_RPM_S 50000L
 #define MOTORCTRL_SPIN_RAMP_HZ_S      5L        /* Electrical Hz per second */
 /* SPIN V/F slope: 2*pi * 0.0035 Wb = 22 mV per electrical Hz cancels the back-EMF (2804). */
 #define MOTORCTRL_SPIN_MV_PER_HZ      22L
@@ -237,13 +244,14 @@ int8_t motorCtrlRequestIqStep(int32_t fromMilliAmp, int32_t toMilliAmp, int32_t 
 int8_t motorCtrlRequestTorque(int32_t milliAmp, int32_t bandwidthHz);
 int8_t motorCtrlRequestCurrentSpin(int32_t targetMilliHz, int32_t milliAmp);  /* Signed electrical frequency */
 int8_t motorCtrlRequestSpeed(int32_t rpm, int32_t bandwidthHz);     /* Also changes the target of a running speed loop */
+int8_t motorCtrlSetSpeedLimit(int32_t milliAmp, int32_t rampRpmPerS);   /* IDLE only, for the next speed loop */
 int8_t motorCtrlSetFeedForward(bool enable);
 int8_t motorCtrlSetAngleLead(bool enable);
 int8_t motorCtrlRequestSpin(int32_t targetMilliHz, int32_t milliVoltPerHz);  /* Signed electrical frequency */
 int8_t motorCtrlRequestStop(void);
 int8_t motorCtrlRequestClear(void);
 int8_t motorCtrlRequestCapture(void);   /* MOTORCTRL_ERR_ADC_OFF or MOTORSCOPE_* */
-int8_t motorCtrlSetRawAngleStream(bool enable);     /* IDLE only: raw angle and age instead of ia, ib */
+int8_t motorCtrlSetRawAngleStream(bool enable);     /* IDLE only: raw angle, age and VBUS instead of ia, ib, theta */
 void motorCtrlServiceCapture(void);     /* Comm task, after the upload service */
 void motorCtrlRun(void);                /* Periodic service, including deferred logs */
 void motorCtrlPrintState(void);

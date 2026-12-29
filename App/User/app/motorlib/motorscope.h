@@ -34,10 +34,11 @@
 #define MOTORSCOPE_CH_UD              6U        /* Command voltage, in the frame of theta */
 #define MOTORSCOPE_CH_UQ              7U
 /* Raw-angle stream: the frame is taken at JEOS entry of its last beat, so the angle was
-   read at (frame number x 1 ms - age_us). The capture keeps ia and ib. */
-#define MOTORSCOPE_RAW_NAMES          "raw,age_us,theta,theta_e,id,iq,ud,uq"
+   read at (frame number x 1 ms - age_us). The capture keeps ia, ib and theta. */
+#define MOTORSCOPE_RAW_NAMES          "raw,age_us,vbus,theta_e,id,iq,ud,uq"
 #define MOTORSCOPE_CH_RAW             MOTORSCOPE_CH_IA      /* RAW ANGLE, 0 to 4095 */
 #define MOTORSCOPE_CH_AGE             MOTORSCOPE_CH_IB      /* From the start of the read to JEOS entry */
+#define MOTORSCOPE_CH_VBUS            MOTORSCOPE_CH_THETA   /* Mean bus voltage in V */
 #define MOTORSCOPE_RAW_OFFLINE        (-1.0f)               /* No sample; the age is then 0 */
 #define MOTORSCOPE_SCALE_A            0.001f    /* A/count */
 #define MOTORSCOPE_SCALE_V            0.001f    /* V/count */

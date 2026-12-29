@@ -97,6 +97,9 @@ static int8_t motorDebugError(const char *command, int8_t result) {
     case MOTORCTRL_ERR_SPEED:
         lReason = "rpm beyond MOTORCTRL_SPEED_MAX_RPM";
         break;
+    case MOTORCTRL_ERR_RAMP:
+        lReason = "rpm/s outside MOTORCTRL_SPEED_RAMP_MIN_RPM_S to _MAX_RPM_S";
+        break;
     case MOTORCTRL_ERR_ADC_START:
         lReason = "ADC start failed";
         break;
@@ -191,19 +194,19 @@ static bool motorDebugParseStep(const char *text, long *from, long *to) {
 }
 
 /**
-* @brief  : Parse whole currents or a speed and an optional bandwidth: "<mA|rpm> [Hz]" or "<mA1> <mA2> [Hz]".
+* @brief  : Parse whole numbers, the last one optional: "<mA|rpm> [Hz]", "<mA1> <mA2> [Hz]" or "<mA> [rpm/s]".
 * @param  : text Text after the subcommand and one space.
-* @param  : allowNegative True to accept a minus sign on all numbers but the bandwidth.
-* @param  : bandwidth Value of an omitted bandwidth.
-* @param  : values Currents or the speed, then the bandwidth.
-* @param  : count Entries in values, the bandwidth included.
-* @return : True for all of them, with or without the bandwidth, separated by one space.
+* @param  : allowNegative True to accept a minus sign on all numbers but the last.
+* @param  : omitted Value of the last number when it is left out.
+* @param  : values Results in the order of the command.
+* @param  : count Entries in values, the optional one included.
+* @return : True for all of them, with or without the last, separated by one space.
 * @note   : The motorCtrlRequest function checks the ranges.
 **/
-static bool motorDebugParseCurrent(const char *text, bool allowNegative, long bandwidth, long *values, uint32_t count) {
+static bool motorDebugParseCurrent(const char *text, bool allowNegative, long omitted, long *values, uint32_t count) {
     char *lEnd;
 
-    values[count - 1U] = bandwidth;
+    values[count - 1U] = omitted;
     for (uint32_t lIndex = 0U; lIndex < count; lIndex++) {
         const bool lSigned = allowNegative && (lIndex < (count - 1U));
         const char *lDigit = (lSigned && (*text == '-')) ? &text[1] : text;
@@ -213,7 +216,7 @@ static bool motorDebugParseCurrent(const char *text, bool allowNegative, long ba
         }
         values[lIndex] = strtol(text, &lEnd, MOTORDEBUG_DECIMAL_BASE);
         if (*lEnd == '\0') {
-            return lIndex >= (count - 2U);     /* Only the bandwidth is optional */
+            return lIndex >= (count - 2U);     /* Only the last number is optional */
         }
         if (*lEnd != ' ') {
             return false;
@@ -380,10 +383,17 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
         }
         lResult = motorCtrlRequestSpeed((int32_t)lValues[0], (int32_t)lValues[1]);
         if (lResult == MOTORCTRL_OK) {
-            LOG_I(gMotorDebugTag, "speed target %ld rpm, ramp %ld rpm/s, iq limit %ld mA, until stop or a trip",
-                  lValues[0], MOTORCTRL_SPEED_RAMP_RPM_S, MOTORCTRL_SPEED_IQ_MAX_MA);
+            LOG_I(gMotorDebugTag, "speed target %ld rpm, until stop or a trip", lValues[0]);
         }
         return motorDebugShowResult(arguments, lResult);
+    }
+    if (strncmp(arguments, "limit ", strlen("limit ")) == 0) {
+        long lValues[MOTORDEBUG_LIMIT_ARGS];
+
+        if (!motorDebugParseCurrent(&arguments[strlen("limit ")], false, MOTORCTRL_SPEED_RAMP_RPM_S, lValues, MOTORDEBUG_LIMIT_ARGS)) {
+            return CONSOLE_STATUS_INVALID_ARGUMENT;
+        }
+        return motorDebugShowResult(arguments, motorCtrlSetSpeedLimit((int32_t)lValues[0], (int32_t)lValues[1]));
     }
     if ((strcmp(arguments, "ff on") == 0) || (strcmp(arguments, "ff off") == 0)) {
         return motorDebugShowResult(arguments, motorCtrlSetFeedForward(strcmp(arguments, "ff on") == 0));
@@ -462,7 +472,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "start|align|hold deg|step|cur/iq mA|aw|torque mA|speed rpm|ff/lead|if/spin Hz|stop|clear|adc|offset|cap|raw", motorDebugConsoleMotor
+    "motor", "start|align|hold deg|step|cur/iq mA|aw|torque mA|speed rpm|limit mA|ff/lead|if/spin Hz|stop|clear|adc|offset|cap|raw", motorDebugConsoleMotor
 };
 #endif
 

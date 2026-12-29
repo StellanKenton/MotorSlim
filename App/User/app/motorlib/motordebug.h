@@ -30,6 +30,7 @@ extern "C" {
 #define MOTORDEBUG_CUR_ARGS             3U      /* "motor cur|iq <mA1> <mA2> [Hz]" */
 #define MOTORDEBUG_TORQUE_ARGS          2U      /* "motor torque <mA> [Hz]" */
 #define MOTORDEBUG_SPEED_ARGS           2U      /* "motor speed <rpm> [Hz]" */
+#define MOTORDEBUG_LIMIT_ARGS           2U      /* "motor limit <mA> [rpm/s]" */
 
 int8_t motorDebugInit(void);
 

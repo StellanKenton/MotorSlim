@@ -135,7 +135,7 @@ int8_t motorScopeRequestCapture(void) {
 }
 
 /**
-* @brief  : Stream the raw AS5600 angle and its age instead of ia and ib, or go back.
+* @brief  : Stream the raw AS5600 angle, its age and VBUS instead of ia, ib and theta, or go back.
 * @param  : enable True for MOTORSCOPE_RAW_NAMES, false for MOTORSCOPE_NAMES.
 * @return : MOTORSCOPE_OK or MOTORSCOPE_ERR_OFF.
 * @note   : Main loop, with the ADC stopped: scopeConfig() must not run while JEOS
@@ -181,7 +181,6 @@ static inline void motorScopeStream(const float *values, uint32_t now) {
             lFrame[lChannel] = gMotorScopeStreamSum[lChannel] * (1.0f / MOTORSCOPE_STREAM_DECIMATION);
         }
         /* Angles: latest value, no mean across a 2*pi wrap */
-        lFrame[MOTORSCOPE_CH_THETA] = values[MOTORSCOPE_CH_THETA];
         lFrame[MOTORSCOPE_CH_THETA_E] = values[MOTORSCOPE_CH_THETA_E];
         if (gMotorScopeRawAngle) {
             stAs5600Sample lAngle;
@@ -190,6 +189,8 @@ static inline void motorScopeStream(const float *values, uint32_t now) {
             /* One read as it is: a mean across 4095 -> 0 would point to the far side */
             lFrame[MOTORSCOPE_CH_RAW] = lOnline ? (float)lAngle.raw : MOTORSCOPE_RAW_OFFLINE;
             lFrame[MOTORSCOPE_CH_AGE] = lOnline ? ((float)(now - lAngle.cycles) * gMotorScopeUsPerCycle) : 0.0f;
+        } else {
+            lFrame[MOTORSCOPE_CH_THETA] = values[MOTORSCOPE_CH_THETA];
         }
         (void)scopeQueuePush(lFrame);   /* The scope counts queue overflows. */
         lCount = 0U;
@@ -209,7 +210,7 @@ void motorScopeSample(const stMotorCtrlSample *sample, uint32_t now) {
     if (sample == NULL) {
         return;
     }
-    const float lValues[MOTORSCOPE_CHANNELS] = {
+    float lValues[MOTORSCOPE_CHANNELS] = {
         [MOTORSCOPE_CH_IA] = sample->current.a,
         [MOTORSCOPE_CH_IB] = sample->current.b,
         [MOTORSCOPE_CH_THETA] = sample->theta,
@@ -228,6 +229,9 @@ void motorScopeSample(const stMotorCtrlSample *sample, uint32_t now) {
         gMotorScopeCaptureRequest = false;
     }
     scopeCaptureSample(lValues);
+    if (gMotorScopeRawAngle) {
+        lValues[MOTORSCOPE_CH_VBUS] = sample->vbus;
+    }
     motorScopeStream(lValues, now);
 }
 
