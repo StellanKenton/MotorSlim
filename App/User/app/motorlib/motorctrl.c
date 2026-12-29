@@ -862,7 +862,7 @@ static void motorCtrlAdcHandler(void) {
     if (gMotorCtrlState == eMOTORCTRL_CALIB) {
         motorStatsAdd(&lSample.raw);
     }
-    motorScopeSample(&lSample);
+    motorScopeSample(&lSample, lStart);
     bspAdcDebugPinHigh();
     motorTimingRecord(lStart, lTim1Cnt, lTim1Down);     /* Last: ends the timed span */
 }
@@ -1284,6 +1284,31 @@ int8_t motorCtrlRequestCapture(void) {
         return MOTORCTRL_ERR_ADC_OFF;
     }
     lResult = motorScopeRequestCapture();
+    return (lResult == MOTORSCOPE_OK) ? MOTORCTRL_OK : lResult;
+}
+
+/**
+* @brief  : Put the raw AS5600 angle and its age in the 1 kHz stream instead of ia and ib.
+* @param  : enable True for the raw angle, false for the phase currents.
+* @return : MOTORCTRL_OK, a motorCtrlStopSampling() or motorCtrlStartSampling() error, or MOTORSCOPE_ERR_OFF.
+* @note   : Main loop only, in IDLE. The channel names change, so a running ADC is
+*           stopped around the switch and started again.
+**/
+int8_t motorCtrlSetRawAngleStream(bool enable) {
+    const bool lRunning = (bspAdcIsRunning() != 0U);
+    int8_t lResult = lRunning ? motorCtrlStopSampling() : MOTORCTRL_OK;
+
+    if (lResult != MOTORCTRL_OK) {
+        return lResult;
+    }
+    lResult = motorScopeSetRawAngle(enable);
+    if (lRunning) {
+        const int8_t lStart = motorCtrlStartSampling();
+
+        if (lStart != MOTORCTRL_OK) {
+            return lStart;
+        }
+    }
     return (lResult == MOTORSCOPE_OK) ? MOTORCTRL_OK : lResult;
 }
 

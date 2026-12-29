@@ -224,6 +224,7 @@ int8_t motorCtrlRequestSpin(int32_t targetMilliHz, int32_t milliVoltPerHz);  /* 
 int8_t motorCtrlRequestStop(void);
 int8_t motorCtrlRequestClear(void);
 int8_t motorCtrlRequestCapture(void);   /* MOTORCTRL_ERR_ADC_OFF or MOTORSCOPE_* */
+int8_t motorCtrlSetRawAngleStream(bool enable);     /* IDLE only: raw angle and age instead of ia, ib */
 void motorCtrlServiceCapture(void);     /* Comm task, after the upload service */
 void motorCtrlRun(void);                /* Periodic service, including deferred logs */
 void motorCtrlPrintState(void);

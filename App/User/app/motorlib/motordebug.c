@@ -419,6 +419,16 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
     if (strcmp(arguments, "offset") == 0) {
         return motorDebugShowResult(arguments, motorCtrlRequestStart(false));
     }
+    if ((strcmp(arguments, "raw on") == 0) || (strcmp(arguments, "raw off") == 0)) {
+        const bool lOn = (strcmp(arguments, "raw on") == 0);
+        const int8_t lResult = motorCtrlSetRawAngleStream(lOn);
+
+        if (lResult != MOTORCTRL_OK) {
+            return motorDebugError(arguments, lResult);
+        }
+        LOG_I(gMotorDebugTag, "stream channels: %s", lOn ? MOTORSCOPE_RAW_NAMES : MOTORSCOPE_NAMES);
+        return CONSOLE_STATUS_OK;
+    }
     if (strcmp(arguments, "cap") == 0) {
         const int8_t lResult = motorCtrlRequestCapture();
 
@@ -432,7 +442,7 @@ static int8_t motorDebugConsoleMotor(const char *arguments) {
 }
 
 static const stConsoleCommand gMotorDebugConsoleCommand = {
-    "motor", "start|align|hold deg|step|cur/iq mA|aw|torque mA|ff/lead|if/spin Hz|stop|clear|adc|offset|cap", motorDebugConsoleMotor
+    "motor", "start|align|hold deg|step|cur/iq mA|aw|torque mA|ff/lead|if/spin Hz|stop|clear|adc|offset|cap|raw", motorDebugConsoleMotor
 };
 #endif
 

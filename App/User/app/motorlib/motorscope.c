@@ -16,7 +16,9 @@
 #include <string.h>
 #include "stm32g4xx.h"
 
+#include "as5600.h"
 #include "bsppwm.h"
+#include "bsptick.h"
 #include "focdebug.h"
 #include "log.h"
 #include "scope.h"
@@ -36,6 +38,8 @@ static bool gMotorScopeReady;                               /* Main loop only */
 static volatile bool gMotorScopeCaptureRequest = false;     /* Main sets, JEOS clears */
 static volatile uint32_t gMotorScopeStreamCount = 0U;       /* Main may zero it to drop a window */
 static float gMotorScopeStreamSum[MOTORSCOPE_CHANNELS];     /* JEOS only */
+static volatile bool gMotorScopeRawAngle = false;           /* Main writes with the ADC stopped */
+static float gMotorScopeUsPerCycle;                         /* Set once at init */
 
 /**
 * @brief  : Configure the stream (1 ms frames) and the capture (one PWM period).
@@ -50,6 +54,7 @@ void motorScopeInit(void) {
     if (FOCDEBUG_FAST_LOOP_ENABLE != 0U) {   /* The TIM6 test loop owns the scope. */
         return;
     }
+    gMotorScopeUsPerCycle = (float)MOTORSCOPE_HZ_PER_MHZ / (float)SystemCoreClock;
     lRet = scopeConfig(MOTORSCOPE_NAMES, MOTORSCOPE_CHANNELS, lPeriodUs * MOTORSCOPE_STREAM_DECIMATION);
     if (lRet == SCOPE_OK) {
         lRet = scopeCaptureConfig(MOTORSCOPE_NAMES, MOTORSCOPE_CHANNELS, lPeriodUs, gMotorScopeScales);
@@ -130,12 +135,34 @@ int8_t motorScopeRequestCapture(void) {
 }
 
 /**
+* @brief  : Stream the raw AS5600 angle and its age instead of ia and ib, or go back.
+* @param  : enable True for MOTORSCOPE_RAW_NAMES, false for MOTORSCOPE_NAMES.
+* @return : MOTORSCOPE_OK or MOTORSCOPE_ERR_OFF.
+* @note   : Main loop, with the ADC stopped: scopeConfig() must not run while JEOS
+*           queues frames. Sends the frames still queued first, they belong to the old names.
+**/
+int8_t motorScopeSetRawAngle(bool enable) {
+    const uint32_t lPeriodUs = MOTORSCOPE_HZ_PER_MHZ / BSPPWM_PERIOD_HZ;
+
+    if (!gMotorScopeReady) {
+        return MOTORSCOPE_ERR_OFF;
+    }
+    scopeRun(bspTickGetMs());
+    if (scopeConfig(enable ? MOTORSCOPE_RAW_NAMES : MOTORSCOPE_NAMES, MOTORSCOPE_CHANNELS, lPeriodUs * MOTORSCOPE_STREAM_DECIMATION) != SCOPE_OK) {
+        return MOTORSCOPE_ERR_OFF;
+    }
+    gMotorScopeRawAngle = enable;
+    return MOTORSCOPE_OK;
+}
+
+/**
 * @brief  : Average the channels over one window and queue one frame per window.
 * @param  : values This beat, MOTORSCOPE_CHANNELS values.
+* @param  : now DWT cycles at interrupt entry.
 * @return : None
 * @note   : JEOS only. Count zero overwrites old sums (restart or recalibration).
 **/
-static inline void motorScopeStream(const float *values) {
+static inline void motorScopeStream(const float *values, uint32_t now) {
     uint32_t lCount = gMotorScopeStreamCount;
     uint32_t lChannel;
 
@@ -156,6 +183,14 @@ static inline void motorScopeStream(const float *values) {
         /* Angles: latest value, no mean across a 2*pi wrap */
         lFrame[MOTORSCOPE_CH_THETA] = values[MOTORSCOPE_CH_THETA];
         lFrame[MOTORSCOPE_CH_THETA_E] = values[MOTORSCOPE_CH_THETA_E];
+        if (gMotorScopeRawAngle) {
+            stAs5600Sample lAngle;
+            const bool lOnline = (as5600GetSample(&lAngle) == AS5600_OK);
+
+            /* One read as it is: a mean across 4095 -> 0 would point to the far side */
+            lFrame[MOTORSCOPE_CH_RAW] = lOnline ? (float)lAngle.raw : MOTORSCOPE_RAW_OFFLINE;
+            lFrame[MOTORSCOPE_CH_AGE] = lOnline ? ((float)(now - lAngle.cycles) * gMotorScopeUsPerCycle) : 0.0f;
+        }
         (void)scopeQueuePush(lFrame);   /* The scope counts queue overflows. */
         lCount = 0U;
     }
@@ -165,11 +200,12 @@ static inline void motorScopeStream(const float *values) {
 /**
 * @brief  : Feed this sample to the capture and the stream.
 * @param  : sample This JEOS sample.
+* @param  : now DWT cycles at interrupt entry.
 * @return : None
 * @note   : JEOS only, every beat, after the state machine (a trip triggers first,
 *           so its own beat is the first sample after the trigger).
 **/
-void motorScopeSample(const stMotorCtrlSample *sample) {
+void motorScopeSample(const stMotorCtrlSample *sample, uint32_t now) {
     if (sample == NULL) {
         return;
     }
@@ -192,7 +228,7 @@ void motorScopeSample(const stMotorCtrlSample *sample) {
         gMotorScopeCaptureRequest = false;
     }
     scopeCaptureSample(lValues);
-    motorScopeStream(lValues);
+    motorScopeStream(lValues, now);
 }
 
 /**
