@@ -485,7 +485,7 @@ static void motorCtrlVoltageStep(stMotorCtrlSample *sample) {
 * @param  : ref Current references in A.
 * @return : True after writing the duties, false after a trip with MOTORCTRL_FAULT_FOC.
 * @note   : JEOS only, in RUN. The feedforward takes the references: they carry no
-*           measurement noise and close no second loop. The speed lags by 8 ms, the
+*           measurement noise and close no second loop. The speed lags by 2 ms, the
 *           integrators supply the rest. The voltage acts 50 us after the sample, so
 *           its angle leads theta by the turn of the axis in that time, 1.8 degrees at
 *           100 electrical Hz. The currents stay at theta.

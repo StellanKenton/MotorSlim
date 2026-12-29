@@ -19,9 +19,9 @@ extern "C" {
 #endif
 
 #define ROTORSPEED_COUNTS_PER_REV       4096U
-/* Intervals in the window. At 1 kHz: 16 ms, 1 count = 0.92 rpm, the result lags by
-   half the window (8 ms). Fewer = less lag, coarser steps. */
-#define ROTORSPEED_WINDOW               16U
+/* Intervals in the window. At 1 kHz: 4 ms, 1 count = 3.66 rpm, the result lags by
+   half the window (2 ms). More = finer steps, but the lag limits the speed loop. */
+#define ROTORSPEED_WINDOW               4U
 #define ROTORSPEED_SLOTS                (ROTORSPEED_WINDOW + 1U)
 #define ROTORSPEED_S_PER_MIN            60.0f
 
