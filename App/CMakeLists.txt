@@ -84,10 +84,17 @@ set(USER_SOURCES
     ${USER_DIR}/app/motorlib/focpi.c
     ${USER_DIR}/app/motorlib/focpos.c
     ${USER_DIR}/app/motorlib/focspeed.c
+    ${USER_DIR}/app/motorlib/motoralign.c
+    ${USER_DIR}/app/motorlib/motorangle.c
     ${USER_DIR}/app/motorlib/motorctrl.c
     ${USER_DIR}/app/motorlib/motordebug.c
+    ${USER_DIR}/app/motorlib/motorfoc.c
+    ${USER_DIR}/app/motorlib/motormode.c
     ${USER_DIR}/app/motorlib/motorprotect.c
+    ${USER_DIR}/app/motorlib/motorreport.c
+    ${USER_DIR}/app/motorlib/motorrequest.c
     ${USER_DIR}/app/motorlib/motorscope.c
+    ${USER_DIR}/app/motorlib/motorservo.c
     ${USER_DIR}/app/motorlib/motorstats.c
     ${USER_DIR}/app/motorlib/motortiming.c
     ${USER_DIR}/app/safety/safetytask.c

@@ -19,6 +19,8 @@
 #include "focdebug.h"
 #include "log.h"
 #include "motorctrl.h"
+#include "motorreport.h"
+#include "motorrequest.h"
 #include "motordebug.h"
 #include "sysdebug.h"
 
@@ -45,7 +47,7 @@ static void systemTaskPollSw1(void) {
                ((uint32_t)(lNow - gSystemSw1ChangedMs) >= SYSTEMTASK_SW1_DEBOUNCE_MS)) {
         gSystemSw1Stable = lPressed;
         if (lPressed) {
-            (void)motorCtrlRequestClear();  /* Ignore presses outside FAULT. */
+            (void)motorRequestClear();  /* Ignore presses outside FAULT. */
         }
     }
 }
@@ -93,6 +95,7 @@ int8_t systemTaskInit(void) {
 void systemTaskRun(void) {
     if (gSystemMotorReady) {
         motorCtrlRun();
+        motorReportRun();
         systemTaskPollSw1();
     }
 }

@@ -67,7 +67,7 @@ class CommandTest(unittest.TestCase):
 
 
 class LogTest(unittest.TestCase):
-    """Lines in the wording of motordebug.c and motorctrl.c."""
+    """Lines in the wording of motordebug.c and motorreport.c."""
 
     def test_events(self):
         cases = {

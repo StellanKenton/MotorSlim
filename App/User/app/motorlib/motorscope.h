@@ -29,7 +29,7 @@
 #define MOTORSCOPE_CH_IB              1U
 #define MOTORSCOPE_CH_THETA           2U        /* Command angle */
 #define MOTORSCOPE_CH_THETA_E         3U        /* Sensor angle, 0 while invalid */
-#define MOTORSCOPE_CH_ID              4U        /* Frame: see motorCtrlMeasureDq() */
+#define MOTORSCOPE_CH_ID              4U        /* Frame: see motorFocMeasure() */
 #define MOTORSCOPE_CH_IQ              5U
 #define MOTORSCOPE_CH_UD              6U        /* Command voltage, in the frame of theta */
 #define MOTORSCOPE_CH_UQ              7U

@@ -157,7 +157,7 @@ MCU 打印的 `frames dropped` 是开机以来的累计值，没人读 RTT 的�
 | `msupper/widgets.py` | QPainter 自绘控件：开关、分段控件、卡片、状态点、通道行 |
 | `msupper/mainwindow.py` | 主窗口：连接 / 通道 / 记录 / 统计侧栏，曲线和概览条，控制台 |
 | `mlinker/__main__.py` | Mlinker 入口：异常不退出、接住 SIGINT / SIGTERM / SIGHUP |
-| `mlinker/motorcmd.py` | `motor` 命令的拼写和范围（与固件 `motorctrl.h` 对应）、固件日志解析、故障位说明 |
+| `mlinker/motorcmd.py` | `motor` 命令的拼写和范围（与固件 `motorctrlcfg.h` 对应）、固件日志解析、故障位说明 |
 | `mlinker/tracker.py` | `RotorTracker`：从 `theta_e` 算转速和多圈位置、丢帧处理；`MotorStore`：接在 `Session` 后面，存算好的通道；`TappedTransport`：让目标和波形对齐 |
 | `mlinker/sim.py` | `SimTransport`：仿真电机，命令、日志和数据流与固件相同，用于演示和测试 |
 | `mlinker/waves.py` | 上下排列、共用时间轴的波形图 |

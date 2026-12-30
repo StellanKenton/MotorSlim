@@ -1,6 +1,6 @@
 """Console commands of the App "motor" module and the log lines it answers with.
 
-No Qt in here. The limits mirror App/User/app/motorlib/motorctrl.h; the firmware checks
+No Qt in here. The limits mirror App/User/app/motorlib/motorctrlcfg.h; the firmware checks
 them again, so a mismatch ends in a "rejected" line and not in a wrong movement.
 """
 
