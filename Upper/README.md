@@ -2,6 +2,8 @@
 
 MotorSlim 的电脑上位机：经 J-Link RTT 实时画 MCU 上报的变量曲线，并提供 RTT 控制台（看日志、发 console 命令）。Python + PyQt6 + pyqtgraph，iOS 风格界面，支持浅色/深色切换和高分屏。帧格式见 [Shared/Docum/scope.md](../Shared/Docum/scope.md)，固件端见 [App/User/module/scope/scope.md](../App/User/module/scope/scope.md)。
 
+同目录下的 **Mlinker** 用来控制电机的转速或位置，并显示响应波形，见第 2.4 节。
+
 ## 1. 安装和运行
 
 ```bash
@@ -9,6 +11,7 @@ cd Upper
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m msupper                          # 启动界面
+.venv/bin/python -m mlinker                          # 启动 Mlinker：控制转速 / 位置
 .venv/bin/python -m unittest discover -s tests -t .  # 单元测试
 ```
 
@@ -99,6 +102,44 @@ t, da = rec.t, rec.values[rec.names.index("da")]   # numpy 数组，丢帧处时
 
 MCU 打印的 `frames dropped` 是开机以来的累计值，没人读 RTT 的时候也在涨；判断本次有没有丢帧，看主机侧的丢帧，或者比较前后两次 `foc scope` 的差值。
 
+### 2.4 Mlinker：控制转速和位置
+
+```bash
+.venv/bin/python -m mlinker
+```
+
+状态：2026-12-29 用仿真电机和 S5 的录制数据验证过，**未上板验证**。
+
+| 步骤 | 操作 |
+|---|---|
+| 1 | 选 **J-Link**，点 **连接**。连上后自动发 `motor adc on` 让固件开始送数据，输出仍然关闭。没有板子时选 **演示**（电脑上的仿真电机，不能用来调参数） |
+| 2 | 选 **转速**（±700 rpm）或 **位置**（±3600°，0° = 启动那一刻转子的位置），填目标，点 **启动** |
+| 3 | 运行中改目标：输入后回车、松开滑块、点快捷值或点 **更新目标**，马上生效。换模式要先停止 |
+| 4 | **停止** 按钮或 **Esc**：发 `motor stop`，关输出，电机自由滑停 |
+| 5 | 鼠标移到波形上，标题行显示那一刻的数值。**暂停** 只暂停画面，不停电机；暂停后可以拖动、滚轮缩放，回看最近 10 分钟。**导出 CSV** 导出这些数据 |
+| 6 | **纵轴自动 / 纵轴固定**：自动时，波形超出范围或范围明显太大才缩放；固定时停在当前范围，在图上滚轮或拖动来调整。切换转速 / 位置时回到自动 |
+
+| 参数（启动时生效） | 对应命令 | 范围，默认 |
+|---|---|---|
+| iq 上限 | `motor limit <mA> <rpm/s>` | 50–300 mA，100。超过 150 mA 要先固定电机 |
+| 斜坡（只用于转速） | 同上 | 1000–50000 rpm/s，5000 |
+| 速度环带宽（只用于转速） | `motor speed <rpm> <Hz>` | 5–20 Hz，10 |
+
+**安全：**
+
+- **停止按钮不能当急停用。** 命令要经过 J-Link，S5 的录制里数据最长断过约 0.9 s，这时停止也可能晚到。手边要能随时关电源。
+- 断开连接、关窗口、Ctrl+C 或 `kill` 时，会先发 `motor stop`，确认输出关了再断开（电机转着时断开 J-Link，芯片会停 1–2 s）。3 s 内没有确认就不断开，并提示关电源；收到信号时没人能点按钮，3 s 后照样退出。`kill -9` 和断网拦不住，电机会一直转。
+
+波形怎么来的：
+
+| 量 | 来源 |
+|---|---|
+| 实测转速、位置 | 连续流里没有这两个通道，由电脑从 `theta_e` 累加算出。转速取前后各 5 ms 的平均斜率，没有相位滞后，静止时噪声约 ±1.5 rpm；固件里的测速窗口是 4 ms，两者数值会略有不同 |
+| 目标 | 固件回复“已接受”之后才画，被拒绝的目标不会出现。画的是最终目标，不是固件里的斜坡或梯形规划 |
+| iq、id | 连续流原值，换成 mA |
+
+**丢帧时的位置：** 连续丢 10 帧以上时，转子可能多转了整数个电周期（每个 51.43°），电脑分不出来。这时位置显示为“—”，曲线断开；等转子停稳后自动发一次 `motor`，用固件自己数的角度核对，再接着显示。转速不受影响。
+
 ## 3. 目录
 
 | 路径 | 内容 |
@@ -115,6 +156,13 @@ MCU 打印的 `frames dropped` 是开机以来的累计值，没人读 RTT 的�
 | `msupper/theme.py` | iOS 系统色（浅色 / 深色）、样式表、字体 |
 | `msupper/widgets.py` | QPainter 自绘控件：开关、分段控件、卡片、状态点、通道行 |
 | `msupper/mainwindow.py` | 主窗口：连接 / 通道 / 记录 / 统计侧栏，曲线和概览条，控制台 |
+| `mlinker/__main__.py` | Mlinker 入口：异常不退出、接住 SIGINT / SIGTERM / SIGHUP |
+| `mlinker/motorcmd.py` | `motor` 命令的拼写和范围（与固件 `motorctrl.h` 对应）、固件日志解析、故障位说明 |
+| `mlinker/tracker.py` | `RotorTracker`：从 `theta_e` 算转速和多圈位置、丢帧处理；`MotorStore`：接在 `Session` 后面，存算好的通道；`TappedTransport`：让目标和波形对齐 |
+| `mlinker/sim.py` | `SimTransport`：仿真电机，命令、日志和数据流与固件相同，用于演示和测试 |
+| `mlinker/waves.py` | 上下排列、共用时间轴的波形图 |
+| `mlinker/window.py` | Mlinker 主窗口：连接、控制、参数、状态、控制台、断开前先停电机 |
+| `tests/test_mlinker.py` | Mlinker 的单元测试：命令、日志、转速和位置、丢帧、断开前停电机 |
 | `tests/test_protocol.py` | 协议和缓冲的单元测试 |
 | `tests/test_recording.py` | 缓存容量、概览包络、录制读写的单元测试 |
 | `tests/test_capture.py` | 抓取帧编解码和拼装（乱序、缺帧、编号不符）的单元测试 |
@@ -128,6 +176,8 @@ MCU 打印的 `frames dropped` 是开机以来的累计值，没人读 RTT 的�
 | 连接时丢弃旧数据 | RTT 缓冲里积压的是没人读时留下的旧帧，连接后先清空，统计从 0 开始 |
 | 丢帧 | `seq` 跳变累计；固件侧也有计数（`foc scope` 打印 `frames dropped` 和 `queue overflow`） |
 | MCU 复位 | `seq` 变小时清空曲线，统计里记一次“复位” |
+
+改固件的 `motor speed`、`motor pos`、`motor limit`、`motor stop` 命令、它们的日志文字、`MOTORCTRL_*` 范围、故障位、极对数或 `MOTORSCOPE_NAMES` 时，同步改 `mlinker/motorcmd.py`、`mlinker/tracker.py` 和 `tests/test_mlinker.py`。
 
 ## 5. 待办
 

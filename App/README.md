@@ -155,7 +155,7 @@ J-Link 默认走远程服务器 `127.0.0.1:19020`（和 Ozone、Upper 一样，�
 
 ### 看实时曲线
 
-推荐用上位机：`cd Upper && .venv/bin/python -m msupper`，选 J-Link 连接即可看到 scope 通道的曲线（`FOCDEBUG_FAST_LOOP_ENABLE` = 1 时是 focdebug 的 `u,i,theta,da,db,dc`；默认 0 时是 ADC 中断送出的通道），控制台也能直接发命令。等一次 20 kHz 抓取并存成 CSV + PNG 用 `msupper.grab`。见 [Upper/README.md](../Upper/README.md)。
+推荐用上位机：`cd Upper && .venv/bin/python -m msupper`，选 J-Link 连接即可看到 scope 通道的曲线（`FOCDEBUG_FAST_LOOP_ENABLE` = 1 时是 focdebug 的 `u,i,theta,da,db,dc`；默认 0 时是 ADC 中断送出的通道），控制台也能直接发命令。等一次 20 kHz 抓取并存成 CSV + PNG 用 `msupper.grab`。只想给转速或位置目标、看响应时，用同目录的 `python -m mlinker`。见 [Upper/README.md](../Upper/README.md)。
 
 也可以用 Ozone（基于内存采样，经 IP J-Link 约 480 Hz）：调试工程在仓库根目录的 [Ozone/](../Ozone/README.md)，打开 `Ozone/motorslim.jdebug`，开始调试会话后，Timeline 的 Data 面板显示 `gFocDebugScope.da` / `.db` / `.dc`（`FOCDEBUG_FAST_LOOP_ENABLE` = 1 时 `gFocDebugScope.count` 每 50 µs 加 1）。快速中断里的矢量是 50 Hz，480 Hz 采样每个周期不到 10 个点，看波形用上位机，Ozone 只适合看慢变量。
 

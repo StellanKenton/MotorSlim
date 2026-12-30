@@ -5,7 +5,7 @@ MotorSlim 的全部固件和配套工具。各工程独立构建。本项目不�
 | 目录 | 内容 | 入口文档 |
 |---|---|---|
 | `App/` | app 固件 | [App/README.md](App/README.md) |
-| `Upper/` | 电脑上位机：RTT 实时曲线和控制台（Python） | [Upper/README.md](Upper/README.md) |
+| `Upper/` | 电脑上位机：RTT 实时曲线和控制台，Mlinker 控制电机转速和位置（Python） | [Upper/README.md](Upper/README.md) |
 | `Ozone/` | App 的 SEGGER Ozone 调试工程和 STM32G431 SVD | [Ozone/README.md](Ozone/README.md) |
 | `Rule/` | 全仓通用规则 | [Rule/rule.md](Rule/rule.md)、[Rule/coderule.md](Rule/coderule.md) |
 | `Shared/` | 各工程共用的内容 | — |
